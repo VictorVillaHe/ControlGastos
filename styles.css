@@ -531,3 +531,31 @@ button.dayhead:active { opacity: .65; }
 @media (min-width: 900px) {
   #statsContent .card.wide { grid-column: 1 / -1; }
 }
+
+/* ===== Ronda dic 2026 (v12) ===== */
+
+/* Detalle de categoría en Estadísticas: las filas de la lista por
+   categoría son botones (toda la fila es tocable); el pastel también
+   (cursor:pointer va inline en cada porción). Solo variables de tema,
+   así funciona en modo claro y oscuro. */
+.legend li { padding: 0; }
+.legend .catrow {
+  display: flex; justify-content: space-between; gap: 10px; align-items: baseline;
+  width: 100%; padding: 3px 0; font-size: 13px; text-align: left;
+  background: none; border: none; color: var(--text);
+}
+.legend .catrow:active { opacity: .65; }
+.legend .catrow b { white-space: nowrap; }
+
+/* Balance total grande en el encabezado del detalle. */
+.catdetail-total { font-size: 28px; font-weight: 700; margin: 4px 0; }
+
+/* Barras de subcategoría y de presupuesto en gastos: rojas; en ingresos
+   siguen azules (el color por defecto de .bar > div). */
+.bar.exp > div { background: var(--expense); }
+
+/* Línea de la gráfica de 8 meses del detalle: azul en ingresos (reutiliza
+   .nw-line), roja en gastos; puntos a juego. */
+.chart .cat-line-exp { fill: none; stroke: var(--expense); stroke-width: 2; }
+.chart .pt-exp { fill: var(--expense); }
+.chart .pt-last-exp { fill: var(--expense); }

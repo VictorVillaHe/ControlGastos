@@ -74,6 +74,11 @@ var statsMode = 'month'; /* week | month | year | custom */
 var statsYear = new Date().getFullYear();
 var statsWeekStart = null; /* ISO del lunes de la semana mostrada */
 var statsCustomFrom = '', statsCustomTo = '';
+/* Ronda dic 2026 (v12): detalle de categoría en Estadísticas.
+   { name, kind: 'expense'|'income', month: 'YYYY-MM' } o null (lista).
+   Vive solo en memoria; cambiar de pestaña lo conserva (como las demás
+   vistas), y el doble toque en Estad. lo cierra (resetSectionHome). */
+var catDetail = null;
 /* Ronda dic 2026 (v10): filtros de Transacciones (cuenta y categoría).
    '' = todas. Solo afectan a Diario y Mensual; se combinan con la
    búsqueda de texto. Persisten al cambiar de mes/vista hasta que se
@@ -450,7 +455,7 @@ function openWalletPicker() {
    sección; solo tocar la ya activa resetea. */
 function resetSectionHome(tab) {
   if (tab === 'trans') { transView = 'daily'; calDay = null; hideDaySheet(); }
-  else if (tab === 'stats') { statsMode = 'month'; }
+  else if (tab === 'stats') { statsMode = 'month'; catDetail = null; }
   else if (tab === 'accounts') { accountsView = 'list'; detailAccId = null; openAccMenuId = null; closeAccEdit(); }
   else if (tab === 'more') { moreView = 'main'; }
 }
@@ -782,7 +787,9 @@ function onSearch(v) { searchQuery = v; renderTrans(); var inp = document.queryS
 
 /* ---------- Estadísticas (pastel SVG sin librerías) ---------- */
 var PIE_COLORS = ['#1976d2', '#e64a19', '#43a047', '#fdd835', '#8e24aa', '#00897b', '#fb8c00', '#5e35b1', '#7cb342', '#d81b60', '#00acc1', '#6d4c41'];
-function pieSVG(entries) {
+/* Ronda dic 2026 (v12): las porciones del pastel son tocables y abren el
+   detalle de esa categoría (openCatDetail). kind = 'expense' | 'income'. */
+function pieSVG(entries, kind) {
   var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
   if (!total) return '<p class="muted">Sin datos en este periodo.</p>';
   var cx = 80, cy = 80, r = 70, start = -Math.PI / 2, paths = '';
@@ -793,7 +800,8 @@ function pieSVG(entries) {
     var x2 = cx + r * Math.cos(end), y2 = cy + r * Math.sin(end);
     var large = frac > 0.5 ? 1 : 0;
     paths += '<path d="M ' + cx + ' ' + cy + ' L ' + x1.toFixed(2) + ' ' + y1.toFixed(2) +
-      ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z" fill="' + PIE_COLORS[i % PIE_COLORS.length] + '"/>';
+      ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z" fill="' + PIE_COLORS[i % PIE_COLORS.length] + '"' +
+      ' style="cursor:pointer" onclick="openCatDetail(\'' + esc(String(e.name).replace(/'/g, "\\'")) + '\', \'' + kind + '\')"/>';
     start = end;
   });
   return '<svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="Gráfico circular">' + paths + '</svg>';
@@ -1070,6 +1078,14 @@ function netWorthHistoryHTML() {
     ' El punto más reciente (●) es tu Balance actual.</p></div>';
 }
 function renderStats() {
+  /* Ronda dic 2026 (v12): si hay un detalle de categoría abierto, la
+     pestaña muestra solo el detalle (sin selector de periodo); ← Volver
+     o el doble toque en Estad. lo cierran. */
+  if (catDetail) {
+    $('statsNav').innerHTML = '';
+    $('statsContent').innerHTML = catDetailHTML();
+    return;
+  }
   var r = statsRange();
   var list = txsInRange(r.from, r.to);
   var nav = '<div class="statsnav">' +
@@ -1091,22 +1107,30 @@ function renderStats() {
     var m = {};
     list.forEach(function (t) {
       if (t.type !== type) return;
+      /* v12: 'Modificar saldo' no es flujo real y no sale en el pastel ni
+         en la lista (igual que en las gráficas v10). Antes sí salía aquí,
+         así que el total del pastel no cuadraba con el detalle, que lo
+         excluye. Las transferencias ya quedaban fuera por su tipo. */
+      if ((t.category || '') === 'Modificar saldo') return;
       var acc = t.accountId ? curAccounts()[t.accountId] : null;
       if (acc && !accIncluded(acc)) return; /* respeta "Incluir en el Total" */
       m[t.category || 'General'] = (m[t.category || 'General'] || 0) + (+t.amount || 0);
     });
     return Object.entries(m).map(function (kv) { return { name: kv[0], value: kv[1] }; }).sort(function (a, b) { return b.value - a.value; });
   }
-  function section(title, entries, cls) {
+  /* v12: cada fila de la lista es un botón que abre el detalle de esa
+     categoría; el pastel también es tocable (ver pieSVG). */
+  function section(title, entries, cls, kind) {
     var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
-    var html = '<div class="card"><h3>' + title + ' — ' + fmt(total) + '</h3><div class="pie-wrap">' + pieSVG(entries) + '<ul class="legend">';
+    var html = '<div class="card"><h3>' + title + ' — ' + fmt(total) + '</h3><div class="pie-wrap">' + pieSVG(entries, kind) + '<ul class="legend">';
     entries.forEach(function (e, i) {
-      html += '<li><span><span class="dot" style="background:' + PIE_COLORS[i % PIE_COLORS.length] + '"></span>' + esc(e.name) + '</span><b class="' + cls + '">' + fmt(e.value) + '</b></li>';
+      html += '<li><button type="button" class="catrow" onclick="openCatDetail(\'' + esc(String(e.name).replace(/'/g, "\\'")) + '\', \'' + kind + '\')">' +
+        '<span><span class="dot" style="background:' + PIE_COLORS[i % PIE_COLORS.length] + '"></span>' + esc(e.name) + '</span><b class="' + cls + '">' + fmt(e.value) + '</b></button></li>';
     });
     return html + '</ul></div></div>';
   }
   var prevList = r.prevFrom ? txsInRange(r.prevFrom, r.prevTo) : null;
-  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos') +
+  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg', 'expense') + section('Ingresos por categoría', byCat('income'), 'pos', 'income') +
     (prevList ? comparisonHTML(sums(list), sums(prevList), r.prevLabel) : '') +
     last6MonthsHTML() + topExpensesHTML(list) + repeatedExpensesHTML(list) + netWorthHistoryHTML();
 }
@@ -1129,6 +1153,218 @@ function comparisonHTML(cur, prev, prevLabel) {
     row('Gastos', cur.exp, prev.exp, false) +
     row('Balance', cur.inc - cur.exp, prev.inc - prev.exp, true) +
     '<p class="small">Solo cuentas con "Incluir en el Total" activado.</p></div>';
+}
+
+/* ---------- Detalle de categoría en Estadísticas (ronda dic 2026, v12) ----------
+   Como la app original de Victor (Money Manager): tocar una categoría en
+   la lista o en el pastel abre su detalle para un MES (no para el periodo
+   del selector). Mes inicial: el mes que se está viendo en Estadísticas
+   si el selector está en Mensual; si está en Semanal, Anual o Según un
+   período, el mes de la fecha inicial de ese periodo (p. ej. enero del año
+   en Anual, el mes de "Desde" en periodo personalizado). Con ‹ › se cambia
+   de mes dentro del detalle.
+   Solo flujo real: realFlowInRange ya excluye transferencias (Dinero
+   ingresado / Dinero gastado) y 'Modificar saldo', y respeta "Incluir en
+   el Total" de las cuentas. Sirve para gastos e ingresos (kind = el tipo
+   del movimiento). La subcategoría vacía sale como "Sin subcategoría".
+   Mejoras aprobadas por Victor en la misma ronda:
+   1. Comparativa con el mes anterior (importe y %; verde si bajó el gasto
+      o subió el ingreso, rojo al revés; "Sin datos del mes anterior" si el
+      mes anterior no tiene movimientos de esa categoría).
+   2. Presupuesto contra lo gastado (solo gastos y solo si la categoría
+      tiene presupuesto; si no tiene, no se muestra nada).
+   3. Promedio mensual de los últimos 6 meses (incluyendo el mes mostrado)
+      y si ese mes va arriba o abajo del promedio (importe y %). */
+function openCatDetail(name, kind) {
+  var month;
+  if (statsMode === 'month') month = currentMonth;
+  else month = monthOf(statsRange().from);
+  catDetail = { name: name, kind: (kind === 'income' ? 'income' : 'expense'), month: month };
+  renderStats();
+}
+function closeCatDetail() { catDetail = null; renderStats(); }
+function shiftCatDetailMonth(n) {
+  if (!catDetail) return;
+  catDetail.month = shiftMonth(catDetail.month, n);
+  renderStats();
+}
+/* Total de flujo real de una categoría en un mes (gastos o ingresos). */
+function catMonthTotal(name, kind, ym) {
+  var me = monthStartEnd(ym), s = 0;
+  realFlowInRange(me.from, me.to).forEach(function (t) {
+    if (t.type === kind && (t.category || 'General') === name) s += +t.amount || 0;
+  });
+  return s;
+}
+/* Movimientos de flujo real de la categoría en un mes, más recientes primero. */
+function catMonthTxs(name, kind, ym) {
+  var me = monthStartEnd(ym);
+  return realFlowInRange(me.from, me.to)
+    .filter(function (t) { return t.type === kind && (t.category || 'General') === name; });
+}
+function catDetailHTML() {
+  var d = catDetail, ym = d.month;
+  var txs = catMonthTxs(d.name, d.kind, ym);
+  var total = txs.reduce(function (a, t) { return a + (+t.amount || 0); }, 0);
+  var cls = d.kind === 'income' ? 'pos' : 'neg';
+  var kindLabel = d.kind === 'income' ? 'Ingreso' : 'Gasto';
+  var html = '<button class="backbtn" type="button" onclick="closeCatDetail()">← Volver</button>' +
+    '<div class="card"><h3>' + esc(d.name) + ' <span class="muted">· ' + kindLabel + '</span></h3>' +
+    '<div class="monthnav"><button type="button" aria-label="Mes anterior" onclick="shiftCatDetailMonth(-1)">&#8249;</button>' +
+    '<span class="label">' + esc(monthLabel(ym)) + '</span>' +
+    '<button type="button" aria-label="Mes siguiente" onclick="shiftCatDetailMonth(1)">&#8250;</button></div>' +
+    '<p class="small">Balance total</p>' +
+    '<p class="catdetail-total ' + cls + '">' + fmt(total) + '</p>' +
+    '<p class="small">Solo flujo real (sin transferencias ni ajustes de saldo) · cuentas con "Incluir en el Total".</p></div>' +
+    catComparisonHTML(d, total) +
+    catBudgetHTML(d, total) +
+    catAverageHTML(d, total) +
+    catSubHTML(d, txs, total) +
+    catLineChartHTML(d) +
+    catTxsHTML(d, txs);
+  return html;
+}
+/* 1. Comparativa con el mes anterior. Verde = bueno (bajó el gasto o subió
+   el ingreso); rojo = malo (subió el gasto o bajó el ingreso). Sin
+   movimientos el mes anterior no hay con qué comparar. */
+function catComparisonHTML(d, cur) {
+  var prevYm = shiftMonth(d.month, -1);
+  var prev = catMonthTotal(d.name, d.kind, prevYm);
+  var h = '<div class="card"><h3>Comparativa con ' + esc(monthLabel(prevYm)) + '</h3>';
+  if (!(prev > 0)) return h + '<p class="muted">Sin datos del mes anterior.</p></div>';
+  var diff = cur - prev;
+  var pct = diff / prev * 100;
+  var good = d.kind === 'expense' ? diff < -0.005 : diff > 0.005;
+  var bad = d.kind === 'expense' ? diff > 0.005 : diff < -0.005;
+  var cls = good ? 'pos' : bad ? 'neg' : '';
+  var arrow = diff > 0.005 ? '▲' : diff < -0.005 ? '▼' : '—';
+  var pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(0) + '%';
+  h += '<div class="cmp-row"><span>' + (d.kind === 'expense' ? 'Gasto' : 'Ingreso') + '</span><span>' + fmt(prev) + ' → <b>' + fmt(cur) + '</b></span>' +
+    '<span class="' + cls + '">' + arrow + ' ' + fmt(diff) + ' (' + pctTxt + ')</span></div>';
+  h += '<p class="small">' + (good ? (d.kind === 'expense' ? 'Bajó el gasto respecto al mes anterior.' : 'Subió el ingreso respecto al mes anterior.')
+    : bad ? (d.kind === 'expense' ? 'Subió el gasto respecto al mes anterior.' : 'Bajó el ingreso respecto al mes anterior.')
+    : 'Igual que el mes anterior.') + '</p></div>';
+  return h;
+}
+/* 2. Presupuesto contra lo gastado. Solo gastos y solo si la categoría
+   tiene presupuesto definido (curBudgets()[cat].limit); si no tiene, no se
+   muestra nada (no se inventa uno). Barra azul hasta el 100% y en rojo con
+   "Exceso" si se pasó (mismas clases que Total/Presupuestos). */
+function catBudgetHTML(d, spent) {
+  if (d.kind !== 'expense') return '';
+  var lim = (curBudgets()[d.name] || {}).limit || 0;
+  if (!(lim > 0)) return '';
+  var pct = Math.round(spent / lim * 100);
+  var over = spent > lim;
+  return '<div class="card"><h3>Presupuesto</h3><div class="budget"><div class="bhead"><span>' + esc(d.name) + '</span><span>' + fmt(spent) + ' / ' + fmt(lim) + '</span></div>' +
+    '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
+    '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(spent - lim) + '</span>' : '') + '</div></div></div>';
+}
+/* 3. Promedio mensual de los últimos 6 meses (incluyendo el mes mostrado)
+   y si ese mes va arriba o abajo del promedio. El color sigue la misma
+   lógica que la comparativa: para gastos, ir arriba del promedio es malo
+   (rojo) y abajo es bueno (verde); para ingresos, al revés. */
+function catAverageHTML(d, cur) {
+  var months = [];
+  for (var i = 5; i >= 0; i--) months.push(shiftMonth(d.month, -i));
+  var sum = 0;
+  months.forEach(function (ym) { sum += catMonthTotal(d.name, d.kind, ym); });
+  var avg = sum / 6;
+  var h = '<div class="card"><h3>Promedio mensual · últimos 6 meses</h3>';
+  if (!(avg > 0)) return h + '<p class="muted">Sin movimientos en los últimos 6 meses.</p></div>';
+  var diff = cur - avg;
+  var pct = diff / avg * 100;
+  var good = d.kind === 'expense' ? diff < -0.005 : diff > 0.005;
+  var bad = d.kind === 'expense' ? diff > 0.005 : diff < -0.005;
+  var cls = good ? 'pos' : bad ? 'neg' : '';
+  var arrow = diff > 0.005 ? '▲' : diff < -0.005 ? '▼' : '—';
+  var pctTxt = (pct >= 0 ? '+' : '') + pct.toFixed(0) + '%';
+  h += '<div class="cmp-row"><span>Promedio</span><span>' + fmt(avg) + ' → <b>' + fmt(cur) + '</b></span>' +
+    '<span class="' + cls + '">' + arrow + ' ' + fmt(diff) + ' (' + pctTxt + ')</span></div>';
+  h += '<p class="small">' + (good ? (d.kind === 'expense' ? 'Este mes va abajo del promedio.' : 'Este mes va arriba del promedio.')
+    : bad ? (d.kind === 'expense' ? 'Este mes va arriba del promedio.' : 'Este mes va abajo del promedio.')
+    : 'Este mes va igual que el promedio.') + '</p></div>';
+  return h;
+}
+/* Desglose por subcategoría: primero "Todas" (100% con el total) y luego
+   cada subcategoría con su % e importe, de mayor a menor. */
+function catSubHTML(d, txs, total) {
+  var h = '<div class="card"><h3>Por subcategoría</h3>';
+  if (!(total > 0)) return h + '<p class="muted">Sin movimientos este mes.</p></div>';
+  var bySub = {};
+  txs.forEach(function (t) {
+    var s = (t.subcategory || '').trim() || 'Sin subcategoría';
+    bySub[s] = (bySub[s] || 0) + (+t.amount || 0);
+  });
+  var rows = Object.keys(bySub).map(function (k) { return { name: k, value: bySub[k] }; })
+    .sort(function (a, b) { return b.value - a.value; });
+  function subRow(name, value) {
+    var pct = Math.round(value / total * 100);
+    return '<div class="budget"><div class="bhead"><span>' + esc(name) + ' · ' + pct + '%</span><span>' + fmt(value) + '</span></div>' +
+      '<div class="bar' + (d.kind === 'expense' ? ' exp' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div></div>';
+  }
+  h += subRow('Todas', total);
+  rows.forEach(function (r) { h += subRow(r.name, r.value); });
+  return h + '</div>';
+}
+/* Gráfica de línea SVG con el total de la categoría en los últimos 8 meses;
+   el mes mostrado es el último punto. Mismo estilo que la línea de
+   Patrimonio (v10): rejilla, etiquetas de mes y valor en el último punto.
+   Línea y puntos azules en ingresos, rojos en gastos. */
+function catLineChartHTML(d) {
+  var months = [];
+  for (var i = 7; i >= 0; i--) months.push(shiftMonth(d.month, -i));
+  var pts = months.map(function (ym) { return { ym: ym, total: catMonthTotal(d.name, d.kind, ym) }; });
+  var h = '<div class="card"><h3>Últimos 8 meses</h3>';
+  var max = 0;
+  pts.forEach(function (p) { max = Math.max(max, p.total); });
+  if (!max) return h + '<p class="muted">Sin movimientos en los últimos 8 meses.</p></div>';
+  max = max * 1.15;
+  var W = 360, H = 200, padL = 58, padR = 10, padT = 26, padB = 22;
+  var plotW = W - padL - padR, plotH = H - padT - padB;
+  function X(i) { return padL + (pts.length === 1 ? plotW / 2 : i / (pts.length - 1) * plotW); }
+  function Y(v) { return padT + (1 - v / max) * plotH; }
+  var lineCls = d.kind === 'income' ? 'nw-line' : 'cat-line-exp';
+  var svg = '<svg class="chart line" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Total mensual de ' + esc(d.name) + ' en los últimos 8 meses">';
+  [0, 1, 2].forEach(function (g) {
+    var v = max * g / 2;
+    var y = Y(v);
+    svg += '<line class="grid" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '"/>';
+    svg += '<text class="ylab" x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(v)) + '</text>';
+  });
+  svg += '<polyline class="' + lineCls + '" points="' + pts.map(function (p, i) { return X(i).toFixed(1) + ',' + Y(p.total).toFixed(1); }).join(' ') + '"/>';
+  pts.forEach(function (p, i) {
+    var last = i === pts.length - 1;
+    var cls = last ? (d.kind === 'income' ? 'pt-last' : 'pt-last-exp') : (d.kind === 'income' ? 'pt' : 'pt-exp');
+    svg += '<circle class="' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(p.total).toFixed(1) + '" r="' + (last ? 5 : 3.5) + '" data-ym="' + esc(p.ym) + '" data-total="' + Math.round(p.total * 100) / 100 + '"/>';
+    if (last) svg += '<text class="vlab lastval" x="' + X(i).toFixed(1) + '" y="' + Math.max(12, Y(p.total) - 10).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(p.total)) + '</text>';
+    if (i % 2 === 0 || last) {
+      var mp = p.ym.split('-');
+      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
+    }
+  });
+  svg += '</svg>';
+  return h + svg + '<p class="small">Total de ' + esc(d.name) + ' por mes (solo flujo real). El punto más reciente (●) es ' + esc(monthLabel(d.month)) + '.</p></div>';
+}
+/* Lista de movimientos de la categoría en el mes, agrupados por día (más
+   reciente primero). Reutiliza txRowHTML: al tocar un movimiento se abre
+   su edición, como en el resto de la app; el importe va en azul si es
+   ingreso y en rojo si es gasto. */
+function catTxsHTML(d, txs) {
+  var h = '<div class="card"><h3>Movimientos · ' + esc(monthLabel(d.month)) + '</h3>';
+  if (!txs.length) return h + '<p class="muted">Sin movimientos este mes.</p></div>';
+  var byDay = {};
+  txs.forEach(function (t) {
+    var day = dateOnly(t.date);
+    (byDay[day] = byDay[day] || []).push(t);
+  });
+  Object.keys(byDay).sort().reverse().forEach(function (day) {
+    var dayTxs = byDay[day];
+    var net = dayTxs.reduce(function (a, t) { return a + (t.type === 'income' ? +t.amount : -(+t.amount || 0)); }, 0);
+    h += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(net) + '</span></div>';
+    dayTxs.forEach(function (t) { h += txRowHTML(t); });
+  });
+  return h + '</div>';
 }
 
 /* ---------- Cuentas ---------- */
