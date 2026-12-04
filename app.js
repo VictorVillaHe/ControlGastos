@@ -1,0 +1,1163 @@
+/* ControlGastos v1 — lógica completa (un solo archivo).
+   Firebase: SDK modular v13.4.0 por import dinámico (patrón FacturaIA).
+   Sin librerías externas salvo Firebase y SheetJS (solo para importar Excel). */
+'use strict';
+
+/* ---------- Utilidades ---------- */
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function uid() { return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+function todayISO() {
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function dateOnly(iso) { return String(iso || '').slice(0, 10); }
+function monthOf(iso) { return String(iso || '').slice(0, 7); }
+function monthLabel(ym) {
+  var p = ym.split('-'), y = +p[0], m = +p[1] - 1;
+  var d = new Date(y, m, 1);
+  var s = d.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function shiftMonth(ym, n) {
+  var p = ym.split('-'), d = new Date(+p[0], +p[1] - 1 + n, 1);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+}
+function dayLabel(iso) {
+  var p = String(iso).split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2]);
+  var s = d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function addDaysISO(iso, n) {
+  var p = String(iso).split('-'), d = new Date(+p[0], +p[1] - 1, +p[2] + n);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function addMonthsISO(iso, n) {
+  var p = String(iso).split('-'), d = new Date(+p[0], +p[1] - 1 + n, +p[2]);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function advanceDate(iso, freq) {
+  if (freq === 'daily') return addDaysISO(iso, 1);
+  if (freq === 'weekly') return addDaysISO(iso, 7);
+  return addMonthsISO(iso, 1);
+}
+function signed(tx) {
+  if (tx.type === 'income' || tx.type === 'transfer_in') return +tx.amount || 0;
+  return -(+tx.amount || 0);
+}
+function isTransfer(tx) { return tx.type === 'transfer_in' || tx.type === 'transfer_out'; }
+
+/* ---------- Estado ---------- */
+var fbAuth = null, fbDb = null, auth = null, db = null, fbReady = false;
+var currentUser = null, listenersOn = false, recurringDone = false;
+var dataLoaded = { accounts: false, transactions: false }; /* instantáneas iniciales recibidas */
+var profile = { name: '', email: '', currency: 'MXN' };
+var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {};
+var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions} */
+var walletListeners = {};
+var currentWalletId = 'personal';
+var currentTab = 'trans';
+var transView = 'daily';
+var currentMonth = monthOf(todayISO());
+var searchQuery = '';
+var theme = 'light';
+try { theme = localStorage.getItem('cg_theme') || 'light'; } catch (e) { /* sin almacenamiento */ }
+if (theme === 'dark') document.body.classList.add('dark');
+
+var CURRENCY_SYMBOLS = { MXN: '$', USD: 'US$', EUR: '€' };
+function currencySymbol() { return CURRENCY_SYMBOLS[profile.currency] || '$'; }
+function fmt(n) {
+  var v = Number(n || 0);
+  return currencySymbol() + ' ' + v.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function configMissing() {
+  var c = window.FIREBASE_CONFIG;
+  return !c || !c.apiKey || String(c.apiKey).indexOf('TU_') === 0 || !c.projectId || String(c.projectId).indexOf('TU_') === 0;
+}
+
+/* ---------- Firebase ---------- */
+function loginGoogle() {
+  if (!auth || !fbAuth) return;
+  var p = new fbAuth.GoogleAuthProvider();
+  var go = function () {
+    fbAuth.signInWithRedirect(auth, p).catch(function (e2) {
+      $('loginMsg').textContent = 'No se pudo iniciar sesión: ' + (e2.message || e2.code || e2);
+    });
+  };
+  var ios = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (ios) { $('loginMsg').textContent = 'Abriendo Google... volverás a la app al terminar.'; return go(); }
+  fbAuth.signInWithPopup(auth, p).catch(function (e) {
+    if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/internal-error' ||
+        e.code === 'auth/operation-not-supported' || e.code === 'auth/web-storage-unsupported')) return go();
+    $('loginMsg').textContent = 'No se pudo iniciar sesión: ' + (e.message || e.code || e);
+  });
+}
+function loginEmail() {
+  if (!auth || !fbAuth) return;
+  var em = $('loginEmail').value.trim(), pw = $('loginPass').value;
+  if (!em || !pw) { $('loginMsg').textContent = 'Escribe tu correo y tu contraseña.'; return; }
+  $('loginMsg').textContent = 'Entrando...';
+  fbAuth.signInWithEmailAndPassword(auth, em, pw).catch(function (e) {
+    var c = e.code || '';
+    $('loginMsg').textContent = 'No se pudo entrar: ' + (
+      c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/user-not-found'
+        ? 'Correo o contraseña incorrectos. Si aún no tienes contraseña, usa "¿Olvidaste tu contraseña?" para crear una.'
+        : (e.message || c || e));
+  });
+}
+function registerEmail() {
+  if (!auth || !fbAuth) return;
+  var em = $('loginEmail').value.trim(), pw = $('loginPass').value;
+  if (!em || !pw) { $('loginMsg').textContent = 'Escribe tu correo y una contraseña para crear tu cuenta.'; return; }
+  $('loginMsg').textContent = 'Creando tu cuenta...';
+  fbAuth.createUserWithEmailAndPassword(auth, em, pw).catch(function (e) {
+    var c = e.code || '';
+    $('loginMsg').textContent = 'No se pudo crear la cuenta: ' + (
+      c === 'auth/email-already-in-use' ? 'Ese correo ya tiene cuenta. Entra con tu contraseña o usa "¿Olvidaste tu contraseña?".' :
+      c === 'auth/weak-password' ? 'La contraseña debe tener al menos 6 caracteres.' :
+      c === 'auth/invalid-email' ? 'Ese correo no se ve válido.' : (e.message || c || e));
+  });
+}
+function resetPassword() {
+  if (!auth || !fbAuth) return;
+  var em = $('loginEmail').value.trim();
+  if (!em) { $('loginMsg').textContent = 'Escribe tu correo arriba y luego pica "¿Olvidaste tu contraseña?".'; return; }
+  $('loginMsg').textContent = 'Enviando correo...';
+  fbAuth.sendPasswordResetEmail(auth, em).then(function () {
+    $('loginMsg').textContent = 'Te envié un correo a ' + em + ' para crear tu contraseña. Revisa tu bandeja (y el spam).';
+  }).catch(function (e) { $('loginMsg').textContent = 'No se pudo enviar el correo: ' + (e.message || e.code || e); });
+}
+function logout() {
+  if (auth && fbAuth) fbAuth.signOut(auth).catch(function () { /* noop */ });
+}
+
+async function initFirebase() {
+  if (configMissing()) {
+    $('configWarn').classList.remove('hidden');
+    $('loginMsg').textContent = 'Falta configurar Firebase: pega tu configuración en firebase-config.js';
+    return;
+  }
+  try {
+    var a = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js');
+    var b = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
+    var c = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js');
+    fbDb = c; fbAuth = b;
+    var app = a.initializeApp(window.FIREBASE_CONFIG);
+    auth = b.getAuth(app);
+    db = c.getDatabase(app);
+    fbReady = true;
+    var authDone = false;
+    b.onAuthStateChanged(auth, function (u) {
+      authDone = true;
+      if (!u) { currentUser = null; setLoggedIn(false); return; }
+      currentUser = u;
+      $('userChip').textContent = u.email || '';
+      ensureUser().then(function () { attachListeners(); setLoggedIn(true); }).catch(function (e) {
+        $('loginMsg').textContent = 'No se pudo cargar tu cuenta: ' + (e.message || e.code || e);
+        setLoggedIn(false);
+      });
+    });
+    setTimeout(function () {
+      if (!authDone) { $('loginMsg').textContent = 'Firebase está tardando en responder. Revisa tu conexión y recarga la página.'; setLoggedIn(false); }
+    }, 12000);
+    try { await b.getRedirectResult(auth); } catch (e) {
+      console.warn('Resultado de redirección:', e);
+      if (!currentUser) { $('loginMsg').textContent = 'Error al volver de Google: ' + (e.message || e.code || e); setLoggedIn(false); }
+    }
+  } catch (e) {
+    $('loginMsg').textContent = 'No se pudo iniciar Firebase: ' + (e.message || e);
+    setLoggedIn(false);
+  }
+}
+
+/* Al primer login: perfil + índice usersByEmail (para invitaciones por correo). */
+async function ensureUser() {
+  var u = currentUser;
+  var snap = await fbDb.get(fbDb.ref(db, 'users/' + u.uid + '/profile'));
+  if (!snap.exists()) {
+    var prof = { name: u.displayName || '', email: u.email || '', currency: 'MXN', createdAt: Date.now() };
+    await fbDb.set(fbDb.ref(db, 'users/' + u.uid + '/profile'), prof);
+  }
+  if (u.email) {
+    var key = u.email.toLowerCase().replace(/\./g, ',');
+    await fbDb.set(fbDb.ref(db, 'usersByEmail/' + key), u.uid);
+  }
+}
+
+/* ---------- Datos: rutas y listeners ---------- */
+function basePath() {
+  return currentWalletId === 'personal' ? 'users/' + currentUser.uid : 'wallets/' + currentWalletId;
+}
+function curAccounts() {
+  return currentWalletId === 'personal' ? accounts : ((walletData[currentWalletId] || {}).accounts || {});
+}
+function curTransactions() {
+  return currentWalletId === 'personal' ? transactions : ((walletData[currentWalletId] || {}).transactions || {});
+}
+function curBudgets() { return currentWalletId === 'personal' ? budgets : {}; }
+function accountName(id) {
+  var a = curAccounts()[id];
+  return a ? a.name : 'Sin cuenta';
+}
+function accountTypeLabel(t) {
+  return { cash: 'Efectivo', bank: 'Banco', credit: 'Tarjeta de crédito', savings: 'Ahorro', investment: 'Inversión', loan: 'Préstamos', emoney: 'Pago electrónico', other: 'Otra' }[t] || 'Otra';
+}
+function balances() {
+  var out = {};
+  Object.keys(curAccounts()).forEach(function (id) { out[id] = 0; });
+  Object.values(curTransactions()).forEach(function (tx) {
+    if (tx.accountId && out[tx.accountId] !== undefined) out[tx.accountId] += signed(tx);
+  });
+  return out;
+}
+function attachListeners() {
+  if (listenersOn || !currentUser) return;
+  listenersOn = true;
+  var base = 'users/' + currentUser.uid;
+  fbDb.onValue(fbDb.ref(db, base + '/profile'), function (s) {
+    var d = s.val(); if (d) profile = { name: '', email: '', currency: 'MXN', createdAt: 0, ...d };
+    render();
+  });
+  fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = s.val() || {}; dataLoaded.accounts = true; render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/transactions'), function (s) {
+    transactions = s.val() || {}; dataLoaded.transactions = true;
+    render();
+    if (!recurringDone) { recurringDone = true; generateRecurring(); }
+  });
+  fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = s.val() || {}; render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) { recurring = s.val() || {}; });
+  fbDb.onValue(fbDb.ref(db, base + '/myWallets'), function (s) {
+    myWallets = s.val() || {};
+    Object.keys(myWallets).forEach(attachWalletListener);
+    renderWalletSelect(); render();
+  });
+}
+function attachWalletListener(wid) {
+  if (walletListeners[wid]) return;
+  walletListeners[wid] = true;
+  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {} };
+  fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
+    var d = s.val() || {};
+    walletData[wid] = { name: d.name || 'Cartera conjunta', ownerUid: d.ownerUid, members: d.members || {}, accounts: d.accounts || {}, transactions: d.transactions || {} };
+    renderWalletSelect(); render();
+  });
+}
+
+/* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
+async function generateRecurring() {
+  if (!fbReady || !currentUser) return;
+  var today = todayISO();
+  var updates = {};
+  var changed = false;
+  Object.entries(recurring).forEach(function (kv) {
+    var tpl = kv[1]; var tid = kv[0];
+    if (!tpl || !tpl.active || !tpl.nextDate) return;
+    var next = String(tpl.nextDate).slice(0, 10);
+    var guard = 0;
+    while (next <= today && guard < 366) {
+      guard++;
+      var gk = tid + '_' + next;
+      var exists = Object.values(transactions).some(function (t) { return t.generatedKey === gk; });
+      if (!exists) {
+        var id = uid();
+        updates['users/' + currentUser.uid + '/transactions/' + id] = {
+          date: next, accountId: tpl.accountId, category: tpl.category || 'General',
+          subcategory: tpl.subcategory || '', note: tpl.note || '', amount: +tpl.amount || 0,
+          type: tpl.kind, tag: tpl.tag || '', description: tpl.description || '',
+          generatedKey: gk, createdAt: Date.now()
+        };
+        changed = true;
+      }
+      next = advanceDate(next, tpl.frequency || 'monthly');
+    }
+    if (next !== String(tpl.nextDate).slice(0, 10)) {
+      updates['users/' + currentUser.uid + '/recurring/' + tid + '/nextDate'] = next;
+      changed = true;
+    }
+  });
+  if (changed) {
+    try { await fbDb.update(fbDb.ref(db), updates); } catch (e) { console.warn('No se pudieron generar recurrentes:', e); }
+  }
+}
+
+/* ---------- Vista general ---------- */
+function setLoggedIn(on) {
+  $('loginScreen').classList.toggle('hidden', on);
+  $('appScreen').classList.toggle('hidden', !on);
+  if (on) render();
+}
+function renderWalletSelect() {
+  var sel = $('walletSelect');
+  var cur = sel.value || currentWalletId;
+  var html = '<option value="personal">Mi cartera</option>';
+  Object.keys(myWallets).forEach(function (wid) {
+    var w = walletData[wid];
+    html += '<option value="' + esc(wid) + '">' + esc((w && w.name) || 'Cartera conjunta') + '</option>';
+  });
+  sel.innerHTML = html;
+  if (Object.keys(myWallets).indexOf(cur) >= 0 || cur === 'personal') sel.value = cur; else sel.value = 'personal';
+  currentWalletId = sel.value;
+}
+function showTab(tab) {
+  currentTab = tab;
+  ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
+    $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== tab);
+  });
+  document.querySelectorAll('.bottomnav button').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-tab') === tab);
+  });
+  render();
+}
+function render() {
+  if (!currentUser) return;
+  renderWalletSelect();
+  $('monthLabel').textContent = monthLabel(currentMonth);
+  $('statsLabel').textContent = monthLabel(currentMonth);
+  document.querySelectorAll('#transSubnav button').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-view') === transView);
+  });
+  if (currentTab === 'trans') renderTrans();
+  else if (currentTab === 'stats') renderStats();
+  else if (currentTab === 'accounts') renderAccounts();
+  else if (currentTab === 'more') renderMore();
+  maybeOfferImport();
+}
+
+/* Ofrecer importación en la primera sesión si no hay movimientos. */
+var importOffered = false;
+function maybeOfferImport() {
+  if (importOffered || currentTab !== 'trans') return;
+  if (!dataLoaded.accounts || !dataLoaded.transactions) return; /* esperar la primera carga: si no, el banner parpadea en cada login */
+  if (Object.keys(transactions).length === 0 && Object.keys(accounts).length === 0) {
+    importOffered = true;
+    var el = $('transContent');
+    var banner = document.createElement('div');
+    banner.className = 'card';
+    banner.innerHTML = '<h3>¿Tienes tu Excel de gastos?</h3>' +
+      '<p class="muted">Puedes importar tus movimientos de dic 2019 a dic 2026 desde tu archivo Excel. Tus saldos quedarán iguales que en tu app actual.</p>' +
+      '<button class="btn" type="button" onclick="openImport()">Importar Excel</button>';
+    if (el.firstChild) el.insertBefore(banner, el.firstChild); else el.appendChild(banner);
+  }
+}
+
+/* ---------- Transacciones: vistas ---------- */
+function monthTxs() {
+  return Object.entries(curTransactions())
+    .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
+    .filter(function (t) { return monthOf(t.date) === currentMonth; })
+    .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0); });
+}
+function sums(list) {
+  var inc = 0, exp = 0;
+  list.forEach(function (t) {
+    if (t.type === 'income') inc += +t.amount || 0;
+    else if (t.type === 'expense') exp += +t.amount || 0;
+  });
+  return { inc: inc, exp: exp };
+}
+function summaryHTML(list) {
+  var s = sums(list);
+  return '<div class="summary">' +
+    '<div class="box"><span>Ingresos</span><b class="pos">' + fmt(s.inc) + '</b></div>' +
+    '<div class="box"><span>Gastos</span><b class="neg">' + fmt(s.exp) + '</b></div>' +
+    '<div class="box"><span>Balance</span><b class="' + (s.inc - s.exp >= 0 ? 'pos' : 'neg') + '">' + fmt(s.inc - s.exp) + '</b></div>' +
+    '</div>';
+}
+function txRowHTML(t) {
+  var amt = t.type === 'income' ? '+' + fmt(t.amount) : t.type === 'expense' ? '−' + fmt(t.amount) : fmt(t.amount);
+  var cls = t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : '';
+  var sub = esc(accountName(t.accountId)) +
+    (t.subcategory ? ' · ' + esc(t.subcategory) : '') +
+    (t.note ? ' · ' + esc(t.note) : '');
+  var thumb = t.photoDataUrl ? '<img class="thumb" src="' + esc(t.photoDataUrl) + '" alt="">' : '';
+  return '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' + thumb +
+    '<span class="cat"><b>' + esc(t.category || 'General') + '</b><span>' + sub + '</span>' +
+    (t.description ? '<span>' + esc(t.description) + '</span>' : '') + '</span>' +
+    '<span class="amt ' + cls + '">' + amt + '</span></button>';
+}
+function renderTrans() {
+  var el = $('transContent');
+  var list = monthTxs();
+  if (transView === 'daily') {
+    var html = summaryHTML(list);
+    var byDay = {};
+    list.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
+    var days = Object.keys(byDay).sort().reverse();
+    if (!days.length) html += '<div class="card muted">No hay movimientos en este mes. Toca + para agregar uno.</div>';
+    days.forEach(function (day) {
+      var dayTxs = byDay[day];
+      var shown = new Set();
+      html += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) { return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0); }, 0)) + '</span></div>';
+      dayTxs.forEach(function (t) {
+        if (isTransfer(t) && t.transferId) {
+          if (shown.has(t.transferId)) return;
+          shown.add(t.transferId);
+          var pair = dayTxs.find(function (x) { return x.transferId === t.transferId && x._id !== t._id; });
+          if (t.type === 'transfer_out') {
+            var dest = pair ? accountName(pair.accountId) : '¿?';
+            html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+              '<span class="cat"><b>Transferencia</b><span>' + esc(accountName(t.accountId)) + ' → ' + esc(dest) + '</span></span>' +
+              '<span class="amt">' + fmt(t.amount) + '</span></button>';
+          } else if (!pair) {
+            html += txRowHTML({ ...t, category: 'Transferencia recibida' });
+          }
+          return;
+        }
+        html += txRowHTML(t);
+      });
+    });
+    el.innerHTML = html;
+  } else if (transView === 'calendar') {
+    el.innerHTML = summaryHTML(list) + calendarHTML(list);
+  } else if (transView === 'monthly') {
+    el.innerHTML = summaryHTML(list) + monthlyHTML(list);
+  } else if (transView === 'total') {
+    el.innerHTML = summaryHTML(list) + totalHTML(list);
+  } else if (transView === 'note') {
+    el.innerHTML = noteHTML(list);
+  }
+}
+function calendarHTML(list) {
+  var p = currentMonth.split('-'), y = +p[0], m = +p[1] - 1;
+  var first = new Date(y, m, 1), daysIn = new Date(y, m + 1, 0).getDate();
+  var startDow = (first.getDay() + 6) % 7; /* lunes = 0 */
+  var perDay = {};
+  list.forEach(function (t) {
+    var d = dateOnly(t.date);
+    perDay[d] = perDay[d] || { inc: 0, exp: 0 };
+    if (t.type === 'income') perDay[d].inc += +t.amount || 0;
+    else if (t.type === 'expense') perDay[d].exp += +t.amount || 0;
+  });
+  var html = '<div class="card"><div class="cal">' +
+    ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map(function (d) { return '<div class="dow">' + d + '</div>'; }).join('');
+  for (var i = 0; i < startDow; i++) html += '<div class="day empty"></div>';
+  for (var day = 1; day <= daysIn; day++) {
+    var iso = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+    var d = perDay[iso];
+    var cls = iso === todayISO() ? 'day today' : 'day';
+    html += '<div class="' + cls + '"><span class="n">' + day + '</span>' +
+      (d && d.inc ? '<span class="inc">+' + Math.round(d.inc).toLocaleString('es-MX') + '</span>' : '') +
+      (d && d.exp ? '<span class="exp">−' + Math.round(d.exp).toLocaleString('es-MX') + '</span>' : '') + '</div>';
+  }
+  return html + '</div></div>';
+}
+function monthlyHTML(list) {
+  var byCat = {};
+  list.forEach(function (t) {
+    if (t.type !== 'income' && t.type !== 'expense') return;
+    var k = (t.type === 'income' ? 'I|' : 'G|') + (t.category || 'General');
+    byCat[k] = (byCat[k] || 0) + (+t.amount || 0);
+  });
+  var html = '<div class="card"><h3>Resumen del mes por categoría</h3>';
+  var keys = Object.keys(byCat).sort();
+  if (!keys.length) html += '<p class="muted">Sin ingresos ni gastos este mes.</p>';
+  keys.forEach(function (k) {
+    var parts = k.split('|');
+    html += '<div class="budget"><div class="bhead"><span>' + esc(parts[1]) + '</span>' +
+      '<span class="' + (parts[0] === 'I' ? 'pos' : 'neg') + '">' + fmt(byCat[k]) + '</span></div></div>';
+  });
+  return html + '</div>';
+}
+function totalHTML(list) {
+  var html = '<div class="card"><h3>Presupuestos del mes</h3><p class="muted">Toca una categoría para cambiar su límite mensual.</p>';
+  var spent = {};
+  list.forEach(function (t) { if (t.type === 'expense') spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0); });
+  var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets())));
+  if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Agrega un gasto y luego ponle límite aquí.</p>';
+  cats.forEach(function (cat) {
+    var lim = (curBudgets()[cat] || {}).limit || 0;
+    var used = spent[cat] || 0;
+    var pct = lim > 0 ? Math.min(100, Math.round(used / lim * 100)) : 0;
+    var over = lim > 0 && used > lim;
+    html += '<div class="budget"><div class="bhead"><span>' + esc(cat) + '</span><span>' + fmt(used) + (lim > 0 ? ' / ' + fmt(lim) : '') + '</span></div>' +
+      '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + pct + '%"></div></div>' +
+      (lim > 0 ? '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(used - lim) + '</span>' : '') + '</div>' : '<div class="small">Sin límite</div>') +
+      '<button class="linkbtn" type="button" onclick="editBudget(\'' + esc(cat.replace(/'/g, "\\'")) + '\')">Cambiar límite</button></div>';
+  });
+  return html + '</div>';
+}
+function noteHTML(list) {
+  var q = searchQuery.trim().toLowerCase();
+  var filtered = list.filter(function (t) {
+    if (!q) return true;
+    return [t.note, t.tag, t.description, t.category, t.subcategory].join(' ').toLowerCase().indexOf(q) >= 0;
+  });
+  var html = '<input class="searchbar" type="search" placeholder="Buscar por nota, etiqueta o descripción..." value="' + esc(searchQuery) + '" oninput="onSearch(this.value)">';
+  if (!filtered.length) html += '<div class="card muted">Sin resultados para esta búsqueda.</div>';
+  filtered.forEach(function (t) { html += txRowHTML(t); });
+  return html;
+}
+function onSearch(v) { searchQuery = v; renderTrans(); var inp = document.querySelector('.searchbar'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } }
+
+/* ---------- Estadísticas (pastel SVG sin librerías) ---------- */
+var PIE_COLORS = ['#1976d2', '#e64a19', '#43a047', '#fdd835', '#8e24aa', '#00897b', '#fb8c00', '#5e35b1', '#7cb342', '#d81b60', '#00acc1', '#6d4c41'];
+function pieSVG(entries) {
+  var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
+  if (!total) return '<p class="muted">Sin datos este mes.</p>';
+  var cx = 80, cy = 80, r = 70, start = -Math.PI / 2, paths = '';
+  entries.forEach(function (e, i) {
+    var frac = e.value / total;
+    var end = start + frac * Math.PI * 2;
+    var x1 = cx + r * Math.cos(start), y1 = cy + r * Math.sin(start);
+    var x2 = cx + r * Math.cos(end), y2 = cy + r * Math.sin(end);
+    var large = frac > 0.5 ? 1 : 0;
+    paths += '<path d="M ' + cx + ' ' + cy + ' L ' + x1.toFixed(2) + ' ' + y1.toFixed(2) +
+      ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z" fill="' + PIE_COLORS[i % PIE_COLORS.length] + '"/>';
+    start = end;
+  });
+  return '<svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="Gráfico circular">' + paths + '</svg>';
+}
+function renderStats() {
+  var list = monthTxs();
+  function byCat(type) {
+    var m = {};
+    list.forEach(function (t) { if (t.type === type) m[t.category || 'General'] = (m[t.category || 'General'] || 0) + (+t.amount || 0); });
+    return Object.entries(m).map(function (kv) { return { name: kv[0], value: kv[1] }; }).sort(function (a, b) { return b.value - a.value; });
+  }
+  function section(title, entries, cls) {
+    var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
+    var html = '<div class="card"><h3>' + title + ' — ' + fmt(total) + '</h3><div class="pie-wrap">' + pieSVG(entries) + '<ul class="legend">';
+    entries.forEach(function (e, i) {
+      html += '<li><span><span class="dot" style="background:' + PIE_COLORS[i % PIE_COLORS.length] + '"></span>' + esc(e.name) + '</span><b class="' + cls + '">' + fmt(e.value) + '</b></li>';
+    });
+    return html + '</ul></div></div>';
+  }
+  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos');
+}
+
+/* ---------- Cuentas ---------- */
+function renderAccounts() {
+  var bals = balances();
+  var accs = curAccounts();
+  var grouped = {};
+  Object.entries(accs).forEach(function (kv) {
+    var a = kv[1]; a._id = kv[0];
+    (grouped[a.type || 'other'] = grouped[a.type || 'other'] || []).push(a);
+  });
+  var html = '<div class="card"><h3>Nueva cuenta</h3>' +
+    '<div class="field"><label for="newAccName">Nombre</label><input id="newAccName" type="text" placeholder="Ej. Santander débito"></div>' +
+    '<div class="field"><label for="newAccType">Tipo</label><select id="newAccType">' +
+    ['cash', 'bank', 'credit', 'savings', 'investment', 'loan', 'emoney', 'other'].map(function (t) {
+      return '<option value="' + t + '">' + accountTypeLabel(t) + '</option>';
+    }).join('') + '</select></div>' +
+    '<button class="btn" type="button" onclick="createAccount()">Crear cuenta</button></div>';
+  html += '<p class="small">Los saldos de tarjetas son una aproximación; verificar en el teléfono.</p>';
+  var types = Object.keys(grouped).sort();
+  if (!types.length) html += '<div class="card muted">Aún no tienes cuentas. Crea la primera arriba o importa tu Excel.</div>';
+  types.forEach(function (t) {
+    html += '<div class="acctype">' + esc(accountTypeLabel(t)) + '</div>';
+    grouped[t].forEach(function (a) {
+      var bal = bals[a._id] || 0;
+      var extra = '';
+      if (t === 'credit') {
+        var aPagar = bal < 0 ? -bal : 0;
+        extra = '<span class="credit">Saldo a pagar: ' + fmt(aPagar) + '</span>';
+      }
+      html += '<div class="accrow"><div><b>' + esc(a.name) + '</b>' +
+        '<span class="sub">Saldo restante</span></div>' +
+        '<div class="bal">' + fmt(bal) + extra +
+        '<br><button class="linkbtn" type="button" onclick="adjustBalance(\'' + esc(a._id) + '\')">Modificar saldo</button></div></div>';
+    });
+  });
+  $('accountsContent').innerHTML = html;
+}
+function createAccount() {
+  var name = ($('newAccName').value || '').trim();
+  var type = $('newAccType').value;
+  if (!name) { alert('Escribe el nombre de la cuenta.'); return; }
+  var id = uid();
+  fbDb.set(fbDb.ref(db, basePath() + '/accounts/' + id), { name: name, type: type, createdAt: Date.now() })
+    .catch(function (e) { alert('No se pudo crear la cuenta: ' + (e.message || e)); });
+}
+function adjustBalance(accId) {
+  var bals = balances();
+  var cur = bals[accId] || 0;
+  var input = prompt('Saldo nuevo deseado para ' + accountName(accId) + ' (saldo actual: ' + fmt(cur) + ')', String(Math.round(cur * 100) / 100));
+  if (input === null || input === '') return;
+  var target = parseFloat(String(input).replace(',', '.'));
+  if (isNaN(target)) { alert('Escribe un número válido.'); return; }
+  var diff = Math.round((target - cur) * 100) / 100;
+  if (diff === 0) return;
+  var tx = {
+    date: todayISO(), accountId: accId, category: 'Modificar saldo', subcategory: '',
+    note: 'Ajuste de saldo', amount: Math.abs(diff),
+    type: diff > 0 ? 'income' : 'expense', tag: '', description: '', createdAt: Date.now()
+  };
+  fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + uid()), tx)
+    .catch(function (e) { alert('No se pudo ajustar el saldo: ' + (e.message || e)); });
+}
+function editBudget(cat) {
+  var cur = (curBudgets()[cat] || {}).limit || 0;
+  var input = prompt('Límite mensual para "' + cat + '" (0 = sin límite)', String(cur));
+  if (input === null || input === '') return;
+  var lim = parseFloat(String(input).replace(',', '.'));
+  if (isNaN(lim) || lim < 0) { alert('Escribe un número válido.'); return; }
+  if (lim === 0) fbDb.remove(fbDb.ref(db, basePath() + '/budgets/' + cat)).catch(function () { /* noop */ });
+  else fbDb.set(fbDb.ref(db, basePath() + '/budgets/' + cat), { limit: lim })
+    .catch(function (e) { alert('No se pudo guardar el presupuesto: ' + (e.message || e)); });
+}
+
+/* ---------- Más (ajustes, respaldo, carteras) ---------- */
+function renderMore() {
+  var html = '';
+  html += '<div class="card"><h3>Moneda</h3>' +
+    '<div class="field"><label for="currencySel">Moneda de la cartera</label>' +
+    '<select id="currencySel">' +
+    ['MXN', 'USD', 'EUR'].map(function (c) { return '<option value="' + c + '"' + (profile.currency === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') +
+    '</select></div>' +
+    '<p class="small">En esta versión solo cambia el símbolo y la etiqueta: no convierte los montos.</p>' +
+    '<button class="btn secondary" type="button" onclick="saveCurrency()">Guardar moneda</button></div>';
+
+  html += '<div class="card"><h3>Cartera conjunta</h3>' +
+    '<p class="muted">Comparte una cartera con otra persona. Cada quien sigue viendo también su cartera personal.</p>' +
+    '<div class="field"><label for="walletName">Nombre de la cartera conjunta</label><input id="walletName" type="text" placeholder="Ej. Gastos con Ana"></div>' +
+    '<button class="btn" type="button" onclick="createWallet()">Crear cartera conjunta</button>' +
+    '<div class="field" style="margin-top:12px"><label for="inviteEmail">Invitar por correo (debe tener cuenta en ControlGastos)</label><input id="inviteEmail" type="email" placeholder="correo@ejemplo.com"></div>' +
+    '<button class="btn secondary" type="button" onclick="inviteToWallet()">Invitar a la cartera actual</button></div>';
+
+  html += '<div class="card"><h3>Respaldo</h3>' +
+    '<button class="btn" type="button" onclick="exportBackup()">Exportar respaldo (JSON)</button>' +
+    '<div class="field"><label for="backupFile">Restaurar desde un respaldo JSON</label><input id="backupFile" type="file" accept=".json,application/json"></div>' +
+    '<button class="btn secondary" type="button" onclick="openImport()">Importar Excel</button></div>';
+
+  html += '<div class="card"><h3>Apariencia</h3>' +
+    '<button class="btn ghost" type="button" onclick="toggleTheme()">Cambiar a modo ' + (theme === 'dark' ? 'claro' : 'oscuro') + '</button></div>';
+
+  html += '<div class="card"><h3>Ayuda</h3>' +
+    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas. En Total toca una categoría para ponerle límite mensual. En Cuentas puedes crear cuentas y modificar su saldo. En Estad. ves el pastel de gastos e ingresos del mes. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
+
+  html += '<div class="card"><button class="btn danger" type="button" onclick="logout()">Cerrar sesión</button></div>';
+  $('moreContent').innerHTML = html;
+  var bf = $('backupFile');
+  if (bf) bf.addEventListener('change', importBackup);
+}
+function saveCurrency() {
+  var c = $('currencySel').value;
+  fbDb.update(fbDb.ref(db, 'users/' + currentUser.uid + '/profile'), { currency: c })
+    .then(function () { profile.currency = c; render(); })
+    .catch(function (e) { alert('No se pudo guardar la moneda: ' + (e.message || e)); });
+}
+function toggleTheme() {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  document.body.classList.toggle('dark', theme === 'dark');
+  try { localStorage.setItem('cg_theme', theme); } catch (e) { /* noop */ }
+  render();
+}
+function exportBackup() {
+  var data = {
+    exportedAt: new Date().toISOString(), wallet: currentWalletId,
+    accounts: curAccounts(), transactions: curTransactions(), budgets: curBudgets()
+  };
+  var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'controlgastos-respaldo-' + todayISO() + '.json';
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+}
+function importBackup(ev) {
+  var file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    try {
+      var data = JSON.parse(reader.result);
+      if (!data || typeof data !== 'object' || (!data.accounts && !data.transactions)) { alert('Ese archivo no es un respaldo válido de ControlGastos.'); return; }
+      if (!confirm('Esto agregará las cuentas y movimientos del respaldo a la cartera actual. ¿Continuar?')) return;
+      var updates = {};
+      Object.entries(data.accounts || {}).forEach(function (kv) { updates[basePath() + '/accounts/' + kv[0]] = kv[1]; });
+      Object.entries(data.transactions || {}).forEach(function (kv) { updates[basePath() + '/transactions/' + kv[0]] = kv[1]; });
+      Object.entries(data.budgets || {}).forEach(function (kv) { updates[basePath() + '/budgets/' + kv[0]] = kv[1]; });
+      fbDb.update(fbDb.ref(db), updates).then(function () { alert('Respaldo restaurado.'); }).catch(function (e) { alert('No se pudo restaurar: ' + (e.message || e)); });
+    } catch (e) { alert('No se pudo leer el archivo: ' + e.message); }
+  };
+  reader.readAsText(file);
+}
+
+/* ---------- Carteras conjuntas ---------- */
+function createWallet() {
+  var name = ($('walletName').value || '').trim();
+  if (!name) { alert('Escribe el nombre de la cartera conjunta.'); return; }
+  var wid = uid();
+  var updates = {};
+  updates['wallets/' + wid] = { name: name, ownerUid: currentUser.uid, members: {}, createdAt: Date.now() };
+  updates['users/' + currentUser.uid + '/myWallets/' + wid] = true;
+  fbDb.update(fbDb.ref(db), updates).then(function () {
+    currentWalletId = wid; render();
+    alert('Cartera "' + name + '" creada. Ahora invítale por correo desde esta misma pantalla.');
+  }).catch(function (e) { alert('No se pudo crear la cartera: ' + (e.message || e)); });
+}
+async function inviteToWallet() {
+  if (currentWalletId === 'personal') { alert('Primero selecciona una cartera conjunta arriba (o crea una).'); return; }
+  var email = ($('inviteEmail').value || '').trim().toLowerCase();
+  if (!email) { alert('Escribe el correo de la persona a invitar.'); return; }
+  try {
+    var key = email.replace(/\./g, ',');
+    var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
+    if (!snap.exists()) { alert('No encontramos una cuenta de ControlGastos con ese correo. La persona debe entrar primero a la app con Google o correo.'); return; }
+    var inviteeUid = snap.val();
+    if (inviteeUid === currentUser.uid) { alert('Ese es tu propio correo.'); return; }
+    var updates = {};
+    updates['wallets/' + currentWalletId + '/members/' + inviteeUid] = true;
+    updates['users/' + inviteeUid + '/myWallets/' + currentWalletId] = true;
+    await fbDb.update(fbDb.ref(db), updates);
+    alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
+  } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
+}
+
+/* ---------- Formulario de movimiento ---------- */
+var formKind = 'expense', formEditId = null, formEditTransferId = null, formAccountId = null, photoDataUrl = null;
+var DEFAULT_CATS = {
+  income: ['Salario', 'Ventas', 'Reembolso', 'Otro ingreso'],
+  expense: ['Comida', 'Transporte', 'Casa', 'Gim', 'Ropa', 'Entretenimiento', 'Salud', 'Servicios', 'Otro gasto']
+};
+function categoriesFor(kind) {
+  var set = {};
+  DEFAULT_CATS[kind].forEach(function (c) { set[c] = true; });
+  Object.values(curTransactions()).forEach(function (t) {
+    if (kind === 'income' && t.type === 'income') set[t.category || 'General'] = true;
+    if (kind === 'expense' && t.type === 'expense') set[t.category || 'General'] = true;
+  });
+  return Object.keys(set).sort();
+}
+function openForm(kind, editId) {
+  formKind = kind || 'expense';
+  formEditId = editId || null;
+  formEditTransferId = null;
+  formAccountId = null;
+  photoDataUrl = null;
+  $('formMsg').textContent = '';
+  $('fPhoto').value = '';
+  $('fPhotoPreview').classList.add('hidden');
+  $('fPhotoPreview').removeAttribute('src');
+  $('btnDeleteTx').classList.add('hidden');
+  $('formTitle').textContent = editId ? 'Editar movimiento' : 'Nuevo movimiento';
+  $('fDate').value = todayISO();
+  $('fSubcategory').value = ''; $('fAmount').value = ''; $('fNote').value = '';
+  $('fTag').value = ''; $('fDescription').value = ''; $('fFee').value = '';
+  $('fRepeat').value = 'none';
+  $('fNewCategory').value = ''; $('fNewCategory').classList.add('hidden');
+  if (editId) fillFormForEdit(editId);
+  setFormKind(formKind);
+  $('formModal').classList.remove('hidden');
+}
+function closeForm() { $('formModal').classList.add('hidden'); formEditId = null; formEditTransferId = null; }
+function fillFormForEdit(id) {
+  var t = curTransactions()[id];
+  if (!t) return;
+  if (isTransfer(t) && t.transferId) {
+    formEditTransferId = t.transferId;
+    var legs = Object.values(curTransactions()).filter(function (x) { return x.transferId === t.transferId; });
+    var out = legs.find(function (x) { return x.type === 'transfer_out'; }) || t;
+    var inn = legs.find(function (x) { return x.type === 'transfer_in'; });
+    formKind = 'transfer';
+    $('fDate').value = dateOnly(out.date);
+    $('fFrom').value = out.accountId || '';
+    if (inn) $('fTo').value = inn.accountId || '';
+    $('fAmount').value = out.amount;
+    $('fNote').value = out.note || ''; $('fTag').value = out.tag || ''; $('fDescription').value = out.description || '';
+    $('btnDeleteTx').classList.remove('hidden');
+    return;
+  }
+  formKind = t.type === 'income' ? 'income' : 'expense';
+  $('fDate').value = dateOnly(t.date);
+  formAccountId = t.accountId || null;
+  $('fSubcategory').value = t.subcategory || '';
+  $('fAmount').value = t.amount;
+  $('fNote').value = t.note || ''; $('fTag').value = t.tag || ''; $('fDescription').value = t.description || '';
+  if (t.photoDataUrl) { photoDataUrl = t.photoDataUrl; $('fPhotoPreview').src = t.photoDataUrl; $('fPhotoPreview').classList.remove('hidden'); }
+  $('btnDeleteTx').classList.remove('hidden');
+}
+function setFormKind(kind) {
+  formKind = kind;
+  $('ftIncome').classList.toggle('active', kind === 'income');
+  $('ftExpense').classList.toggle('active', kind === 'expense');
+  $('ftTransfer').classList.toggle('active', kind === 'transfer');
+  var isTr = kind === 'transfer';
+  $('fAccountField').classList.toggle('hidden', isTr);
+  $('fFromField').classList.toggle('hidden', !isTr);
+  $('fToField').classList.toggle('hidden', !isTr);
+  $('fFeeField').classList.toggle('hidden', !isTr);
+  refreshCategorySelect();
+  renderAccountGrid();
+  refreshTransferSelects();
+}
+function refreshCategorySelect() {
+  var sel = $('fCategory');
+  if (formKind === 'transfer') {
+    sel.innerHTML = '<option value="Transferencia">Transferencia</option>';
+    return;
+  }
+  var cats = categoriesFor(formKind);
+  sel.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
+    '<option value="__new__">Nueva categoría…</option>';
+  if (formEditId && !formEditTransferId) {
+    var t = curTransactions()[formEditId];
+    if (t && cats.indexOf(t.category) < 0) {
+      var opt = document.createElement('option');
+      opt.value = t.category; opt.textContent = t.category; opt.selected = true;
+      sel.appendChild(opt);
+    } else if (t) sel.value = t.category;
+  }
+}
+function renderAccountGrid() {
+  var grid = $('fAccountGrid');
+  var accs = Object.entries(curAccounts());
+  if (!accs.length) { grid.innerHTML = '<p class="muted">Primero crea una cuenta en la pestaña Cuentas.</p>'; return; }
+  if (!formAccountId || !curAccounts()[formAccountId]) formAccountId = accs[0][0];
+  grid.innerHTML = accs.map(function (kv) {
+    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + esc(kv[0]) + '\')">' + esc(kv[1].name) + '</button>';
+  }).join('');
+}
+function pickFormAccount(id) { formAccountId = id; renderAccountGrid(); }
+function refreshTransferSelects() {
+  var accs = Object.entries(curAccounts());
+  var opts = accs.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
+  $('fFrom').innerHTML = opts;
+  $('fTo').innerHTML = opts;
+  if (accs.length > 1) $('fTo').value = accs[1][0];
+}
+function onCategoryChange() {
+  $('fNewCategory').classList.toggle('hidden', $('fCategory').value !== '__new__');
+}
+function onPhotoChange(ev) {
+  var file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  var reader = new FileReader();
+  reader.onload = function () {
+    var img = new Image();
+    img.onload = function () {
+      var scale = Math.min(1, 800 / Math.max(img.width, img.height));
+      var w = Math.round(img.width * scale), h = Math.round(img.height * scale);
+      var canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      photoDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+      $('fPhotoPreview').src = photoDataUrl;
+      $('fPhotoPreview').classList.remove('hidden');
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+function chosenCategory() {
+  if (formKind === 'transfer') return 'Transferencia';
+  if ($('fCategory').value === '__new__') return ($('fNewCategory').value || '').trim() || 'General';
+  return $('fCategory').value || 'General';
+}
+async function saveForm(keepOpen) {
+  var amount = parseFloat(String($('fAmount').value).replace(',', '.'));
+  if (isNaN(amount) || amount <= 0) { $('formMsg').textContent = 'Escribe un importe mayor que cero.'; return; }
+  var date = $('fDate').value || todayISO();
+  var repeat = $('fRepeat').value;
+  var common = {
+    date: date,
+    category: chosenCategory(),
+    subcategory: ($('fSubcategory').value || '').trim(),
+    note: ($('fNote').value || '').trim(),
+    amount: Math.round(amount * 100) / 100,
+    tag: ($('fTag').value || '').trim(),
+    description: ($('fDescription').value || '').trim(),
+    createdAt: Date.now()
+  };
+  if (photoDataUrl) common.photoDataUrl = photoDataUrl;
+  try {
+    if (formKind === 'transfer') {
+      var fromId = $('fFrom').value, toId = $('fTo').value;
+      if (!fromId || !toId) { $('formMsg').textContent = 'Elige las dos cuentas.'; return; }
+      if (fromId === toId) { $('formMsg').textContent = 'La cuenta de origen y destino deben ser distintas.'; return; }
+      var fee = parseFloat(String($('fFee').value || '0').replace(',', '.')) || 0;
+      var transferId = formEditTransferId || uid();
+      var updates = {};
+      if (formEditTransferId) {
+        Object.entries(curTransactions()).forEach(function (kv) {
+          if (kv[1].transferId === formEditTransferId) updates[basePath() + '/transactions/' + kv[0]] = null;
+        });
+      }
+      var outId = uid(), inId = uid();
+      updates[basePath() + '/transactions/' + outId] = { ...common, accountId: fromId, type: 'transfer_out', transferId: transferId };
+      updates[basePath() + '/transactions/' + inId] = { ...common, accountId: toId, type: 'transfer_in', transferId: transferId };
+      if (fee > 0) {
+        updates[basePath() + '/transactions/' + uid()] = {
+          date: date, accountId: fromId, category: 'Comisión', subcategory: '',
+          note: 'Comisión por transferencia', amount: Math.round(fee * 100) / 100,
+          type: 'expense', tag: '', description: '', transferId: transferId, createdAt: Date.now()
+        };
+      }
+      await fbDb.update(fbDb.ref(db), updates);
+    } else {
+      if (!formAccountId) { $('formMsg').textContent = 'Elige una cuenta.'; return; }
+      var tx = { ...common, accountId: formAccountId, type: formKind === 'income' ? 'income' : 'expense' };
+      var id = formEditId || uid();
+      if (formEditId) {
+        var old = curTransactions()[formEditId] || {};
+        tx.createdAt = old.createdAt || Date.now();
+        if (old.generatedKey) tx.generatedKey = old.generatedKey;
+      }
+      await fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + id), tx);
+      /* Recurrente: solo al crear (no al editar), solo ingreso/gasto. */
+      if (!formEditId && repeat !== 'none') {
+        await fbDb.set(fbDb.ref(db, basePath() + '/recurring/' + uid()), {
+          kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
+          subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
+          frequency: repeat, nextDate: advanceDate(date, repeat), active: true, createdAt: Date.now()
+        });
+      }
+    }
+  } catch (e) {
+    $('formMsg').textContent = 'No se pudo guardar: ' + (e.message || e);
+    return;
+  }
+  if (keepOpen) {
+    $('fAmount').value = ''; $('fNote').value = ''; $('fDescription').value = ''; $('fFee').value = '';
+    photoDataUrl = null; $('fPhoto').value = ''; $('fPhotoPreview').classList.add('hidden');
+    $('formMsg').textContent = 'Guardado. Puedes agregar otro movimiento.';
+    formEditId = null; formEditTransferId = null;
+    $('btnDeleteTx').classList.add('hidden');
+    $('formTitle').textContent = 'Nuevo movimiento';
+  } else closeForm();
+}
+function editTx(id) { openForm(null, id); var t = curTransactions()[id]; if (t) setFormKind(isTransfer(t) ? 'transfer' : (t.type === 'income' ? 'income' : 'expense')); }
+async function deleteCurrentTx() {
+  if (!formEditId && !formEditTransferId) return;
+  if (!confirm('¿Eliminar este movimiento?')) return;
+  try {
+    if (formEditTransferId) {
+      var updates = {};
+      Object.entries(curTransactions()).forEach(function (kv) {
+        if (kv[1].transferId === formEditTransferId) updates[basePath() + '/transactions/' + kv[0]] = null;
+      });
+      await fbDb.update(fbDb.ref(db), updates);
+    } else {
+      await fbDb.remove(fbDb.ref(db, basePath() + '/transactions/' + formEditId));
+    }
+    closeForm();
+  } catch (e) { $('formMsg').textContent = 'No se pudo eliminar: ' + (e.message || e); }
+}
+
+/* ---------- Importar Excel ---------- */
+var ACCOUNT_TYPE_MAP = {
+  cash: ['Dinero en efectivo'],
+  bank: ['Cuentas bancarias'],
+  credit: ['U', 'Free', 'Mercado pago'],
+  investment: ['GBM', 'Cetes Bonos', 'Mercado Pago débito', 'Nu', 'Terreno Villa Norte', 'Terreno Veracruz', 'Afore', 'IA maestría', 'Casa Villanorte', 'Hilux'],
+  loan: ['Préstamos'],
+  emoney: ['Vales de despensa'],
+  other: ['Amex', 'Caja Chica', 'Fiesta', 'Light', 'Plazo']
+};
+var TYPE_MAP = { 'Ingreso': 'income', 'Gastos': 'expense', 'Dinero ingresado': 'transfer_in', 'Dinero gastado': 'transfer_out' };
+var importParsed = null; /* {txs:[...], newAccounts:{name:{id,type}}, previewText} */
+
+function accountTypeFor(name) {
+  var found = 'other';
+  Object.entries(ACCOUNT_TYPE_MAP).forEach(function (kv) {
+    if (kv[1].indexOf(name) >= 0) found = kv[0];
+  });
+  return found;
+}
+function excelDateToISO(v) {
+  if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+  if (typeof v === 'number') {
+    var d = new Date(Math.round((v - 25569) * 86400 * 1000));
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  if (typeof v === 'string' && v.trim()) {
+    var p = v.trim().split(/[\/\-]/);
+    if (p.length === 3) {
+      var y = +p[2] < 100 ? 2000 + +p[2] : +p[2];
+      return y + '-' + String(+p[1]).padStart(2, '0') + '-' + String(+p[0]).padStart(2, '0');
+    }
+  }
+  return null;
+}
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise(function (resolve, reject) {
+    var s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = resolve;
+    s.onerror = function () { reject(new Error('No se pudo cargar la librería para leer Excel. Revisa tu conexión.')); };
+    document.head.appendChild(s);
+  });
+}
+function openImport() {
+  if (!dataLoaded.accounts || !dataLoaded.transactions) {
+    $('importModal').classList.remove('hidden');
+    $('importMsg').textContent = 'Cargando tus datos, espera un momento e inténtalo de nuevo.';
+    return;
+  }
+  importParsed = null;
+  $('importFile').value = '';
+  $('importPreview').innerHTML = '';
+  $('importMsg').textContent = '';
+  $('btnConfirmImport').classList.add('hidden');
+  $('importModal').classList.remove('hidden');
+}
+function closeImport() { $('importModal').classList.add('hidden'); }
+async function onImportFile(ev) {
+  var file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  $('importMsg').textContent = 'Leyendo archivo...';
+  try {
+    await loadXLSX();
+    var buf = await file.arrayBuffer();
+    var wb = XLSX.read(buf, { type: 'array', cellDates: true });
+    var ws = wb.Sheets[wb.SheetNames[0]];
+    var rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
+    importParsed = parseExcelRows(rows);
+    if (!importParsed.txs.length) { $('importMsg').textContent = 'No se encontraron movimientos válidos en el archivo.'; return; }
+    $('importPreview').innerHTML = '<h3>Vista previa</h3><pre class="preview">' + esc(importParsed.previewText) + '</pre>' +
+      '<p class="small">Se importará a "Mi cartera" (cartera personal).</p>';
+    $('btnConfirmImport').classList.remove('hidden');
+    $('importMsg').textContent = '';
+  } catch (e) { $('importMsg').textContent = 'No se pudo leer el Excel: ' + (e.message || e); }
+}
+/* Mapeo exacto de las 12 columnas del Excel real:
+   0 fecha, 1 cuenta, 2 categoría, 3 subcategoría, 4 nota, 5 importe,
+   6 tipo, 7 etiqueta, 8 descripción, 9 importe duplicado (ignorar),
+   10 moneda, 11 duplicado (ignorar). */
+function parseExcelRows(rows) {
+  var txs = [], counts = { income: 0, expense: 0, transfer_in: 0, transfer_out: 0 }, skipped = 0;
+  rows.forEach(function (r, idx) {
+    if (!r || idx === 0) return; /* fila 0 = encabezados */
+    var type = TYPE_MAP[String(r[6] || '').trim()];
+    if (!type) { skipped++; return; } /* p. ej. 'Saldo de Receitas' (1 fila, importe 0) */
+    var iso = excelDateToISO(r[0]);
+    if (!iso) { skipped++; return; }
+    var amt = parseFloat(r[5]);
+    if (isNaN(amt)) { skipped++; return; }
+    txs.push({
+      date: iso,
+      account: String(r[1] == null ? '' : r[1]).trim(),
+      category: String(r[2] == null ? 'General' : r[2]).trim() || 'General',
+      subcategory: String(r[3] == null ? '' : r[3]).trim(),
+      note: String(r[4] == null ? '' : r[4]).trim(),
+      amount: Math.round(Math.abs(amt) * 100) / 100,
+      type: type,
+      tag: String(r[7] == null ? '' : r[7]).trim(),
+      description: String(r[8] == null ? '' : r[8]).trim()
+    });
+    counts[type]++;
+  });
+  /* Emparejar transferencias por misma fecha + importe + tipos opuestos. */
+  var outs = {}, ins = {};
+  txs.forEach(function (t) {
+    var key = t.date + '|' + t.amount.toFixed(2);
+    if (t.type === 'transfer_out') (outs[key] = outs[key] || []).push(t);
+    if (t.type === 'transfer_in') (ins[key] = ins[key] || []).push(t);
+  });
+  var paired = 0, unpaired = 0;
+  Object.keys(outs).forEach(function (key) {
+    var oList = outs[key] || [], iList = ins[key] || [];
+    var n = Math.min(oList.length, iList.length);
+    for (var i = 0; i < n; i++) {
+      var tid = uid();
+      oList[i].transferId = tid; iList[i].transferId = tid; paired++;
+    }
+    unpaired += (oList.length - n) + (iList.length - n);
+  });
+  /* Cuentas nuevas (las existentes se reutilizan por nombre). */
+  var newAccounts = {};
+  var existingByName = {};
+  Object.values(accounts).forEach(function (a) { existingByName[a.name] = true; });
+  txs.forEach(function (t) {
+    if (t.account && !existingByName[t.account] && !newAccounts[t.account]) {
+      newAccounts[t.account] = { id: uid(), type: accountTypeFor(t.account) };
+    }
+  });
+  /* Saldos resultantes = saldos actuales (cartera personal) + movimientos importados. */
+  var bals = {};
+  Object.keys(accounts).forEach(function (id) { bals[id] = 0; });
+  Object.values(transactions).forEach(function (tx) {
+    if (tx.accountId && bals[tx.accountId] !== undefined) bals[tx.accountId] += signed(tx);
+  });
+  var nameToId = {};
+  Object.entries(accounts).forEach(function (kv) { nameToId[kv[1].name] = kv[0]; });
+  Object.entries(newAccounts).forEach(function (kv) { nameToId[kv[0]] = kv[1].id; bals[kv[1].id] = 0; });
+  txs.forEach(function (t) {
+    var id = nameToId[t.account];
+    if (id) bals[id] = (bals[id] || 0) + (t.type === 'income' || t.type === 'transfer_in' ? t.amount : -t.amount);
+  });
+  var lines = [];
+  lines.push('Movimientos a importar: ' + txs.length);
+  lines.push('Ingresos: ' + counts.income + ' · Gastos: ' + counts.expense);
+  lines.push('Transferencias de salida: ' + counts.transfer_out + ' · de entrada: ' + counts.transfer_in);
+  lines.push('Transferencias emparejadas: ' + paired + ' · sueltas (sin pareja): ' + unpaired);
+  lines.push('Filas saltadas: ' + skipped);
+  lines.push('Cuentas nuevas: ' + Object.keys(newAccounts).length + (Object.keys(newAccounts).length ? ' (' + Object.keys(newAccounts).join(', ') + ')' : ''));
+  lines.push('');
+  lines.push('Saldos resultantes por cuenta:');
+  Object.keys(bals).sort().forEach(function (id) {
+    var name = (accounts[id] && accounts[id].name) || Object.keys(newAccounts).find(function (n) { return newAccounts[n].id === id; }) || id;
+    lines.push('  ' + name + ': ' + fmt(bals[id]));
+  });
+  return { txs: txs, newAccounts: newAccounts, previewText: lines.join('\n') };
+}
+async function confirmImport() {
+  if (!importParsed) return;
+  $('importMsg').textContent = 'Importando...';
+  try {
+    var updates = {};
+    var nameToId = {};
+    Object.entries(accounts).forEach(function (kv) { nameToId[kv[1].name] = kv[0]; });
+    Object.entries(importParsed.newAccounts).forEach(function (kv) {
+      nameToId[kv[0]] = kv[1].id;
+      updates['users/' + currentUser.uid + '/accounts/' + kv[1].id] = { name: kv[0], type: kv[1].type, createdAt: Date.now() };
+    });
+    importParsed.txs.forEach(function (t) {
+      var tx = {
+        date: t.date, accountId: nameToId[t.account] || '', category: t.category,
+        subcategory: t.subcategory, note: t.note, amount: t.amount, type: t.type,
+        tag: t.tag, description: t.description, createdAt: Date.now()
+      };
+      if (t.transferId) tx.transferId = t.transferId;
+      updates['users/' + currentUser.uid + '/transactions/' + uid()] = tx;
+    });
+    await fbDb.update(fbDb.ref(db), updates);
+    closeImport();
+    alert('Importación completa: ' + importParsed.txs.length + ' movimientos importados a Mi cartera.');
+    importParsed = null;
+  } catch (e) { $('importMsg').textContent = 'No se pudo importar: ' + (e.message || e); }
+}
+
+/* ---------- Arranque y PWA ---------- */
+function wireUp() {
+  $('btnGoogle').addEventListener('click', loginGoogle);
+  $('btnEmail').addEventListener('click', loginEmail);
+  $('btnRegister').addEventListener('click', registerEmail);
+  $('btnReset').addEventListener('click', resetPassword);
+  $('walletSelect').addEventListener('change', function (e) { currentWalletId = e.target.value; render(); });
+  $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
+  $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
+  $('statsPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
+  $('statsNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
+  document.querySelectorAll('#transSubnav button').forEach(function (b) {
+    b.addEventListener('click', function () { transView = b.getAttribute('data-view'); render(); });
+  });
+  document.querySelectorAll('.bottomnav button').forEach(function (b) {
+    b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); });
+  });
+  $('fabBtn').addEventListener('click', function () { openForm('expense'); });
+  $('ftIncome').addEventListener('click', function () { setFormKind('income'); });
+  $('ftExpense').addEventListener('click', function () { setFormKind('expense'); });
+  $('ftTransfer').addEventListener('click', function () { setFormKind('transfer'); });
+  $('fCategory').addEventListener('change', onCategoryChange);
+  $('fPhoto').addEventListener('change', onPhotoChange);
+  $('btnSave').addEventListener('click', function () { saveForm(false); });
+  $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
+  $('btnCancelForm').addEventListener('click', closeForm);
+  $('btnDeleteTx').addEventListener('click', deleteCurrentTx);
+  $('importFile').addEventListener('change', onImportFile);
+  $('btnConfirmImport').addEventListener('click', confirmImport);
+  $('btnCancelImport').addEventListener('click', closeImport);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(function (e) { console.warn('SW no registrado:', e); });
+  }
+}
+wireUp();
+initFirebase();

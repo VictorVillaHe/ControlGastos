@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1c1c1e">
+<title>ControlGastos</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./styles.css">
+<script src="./firebase-config.js"></script>
+</head>
+<body>
+<!-- ============ LOGIN (bloquea la app) ============ -->
+<div id="loginScreen" class="loginwrap">
+  <h1>ControlGastos</h1>
+  <p class="muted">Tus gastos, en orden, en cualquier dispositivo.</p>
+  <div id="configWarn" class="configwarn hidden">Falta configurar Firebase: pega tu configuración en firebase-config.js</div>
+  <div class="card">
+    <button id="btnGoogle" class="btn blue" type="button">Entrar con Google</button>
+    <input id="loginEmail" type="email" placeholder="Correo electrónico" autocomplete="email">
+    <input id="loginPass" type="password" placeholder="Contraseña (mín. 6 caracteres)" autocomplete="current-password">
+    <button id="btnEmail" class="btn" type="button">Entrar con correo</button>
+    <button id="btnRegister" class="btn ghost" type="button">Crear cuenta</button>
+    <button id="btnReset" class="btn ghost" type="button">¿Olvidaste tu contraseña?</button>
+    <p id="loginMsg" class="loginmsg"></p>
+  </div>
+  <p class="small">Cada persona ve solo sus gastos. Puedes compartir una cartera conjunta con otra persona por invitación.</p>
+</div>
+
+<!-- ============ APP ============ -->
+<div id="appScreen" class="hidden">
+  <header class="topbar">
+    <h1>ControlGastos</h1>
+    <div class="row">
+      <select id="walletSelect" aria-label="Cartera"></select>
+      <span id="userChip" class="userchip"></span>
+    </div>
+  </header>
+
+  <main class="page">
+    <section id="tabTrans">
+      <div class="monthnav">
+        <button id="monthPrev" type="button" aria-label="Mes anterior">&#8249;</button>
+        <span id="monthLabel" class="label"></span>
+        <button id="monthNext" type="button" aria-label="Mes siguiente">&#8250;</button>
+      </div>
+      <div class="subnav" id="transSubnav">
+        <button type="button" data-view="daily">Diario</button>
+        <button type="button" data-view="calendar">Calendario</button>
+        <button type="button" data-view="monthly">Mensual</button>
+        <button type="button" data-view="total">Total</button>
+        <button type="button" data-view="note">Nota</button>
+      </div>
+      <div id="transContent"></div>
+    </section>
+
+    <section id="tabStats" class="hidden">
+      <div class="monthnav">
+        <button id="statsPrev" type="button" aria-label="Mes anterior">&#8249;</button>
+        <span id="statsLabel" class="label"></span>
+        <button id="statsNext" type="button" aria-label="Mes siguiente">&#8250;</button>
+      </div>
+      <div id="statsContent"></div>
+    </section>
+
+    <section id="tabAccounts" class="hidden">
+      <div id="accountsContent"></div>
+    </section>
+
+    <section id="tabMore" class="hidden">
+      <div id="moreContent"></div>
+    </section>
+  </main>
+
+  <button id="fabBtn" class="fab" type="button" aria-label="Agregar movimiento">+</button>
+
+  <nav class="bottomnav">
+    <button type="button" data-tab="trans" class="active"><span class="ic">&#9776;</span>Trans.</button>
+    <button type="button" data-tab="stats"><span class="ic">&#9679;</span>Estad.</button>
+    <button type="button" data-tab="accounts"><span class="ic">&#9783;</span>Cuentas</button>
+    <button type="button" data-tab="more"><span class="ic">&#8226;&#8226;&#8226;</span>Más</button>
+  </nav>
+</div>
+
+<!-- ============ FORMULARIO DE MOVIMIENTO ============ -->
+<div id="formModal" class="modal-back hidden">
+  <div class="modal">
+    <h2 id="formTitle">Nuevo movimiento</h2>
+    <div class="formtabs">
+      <button type="button" id="ftIncome" class="income">Ingreso</button>
+      <button type="button" id="ftExpense" class="expense">Gasto</button>
+      <button type="button" id="ftTransfer" class="transfer">Transferencia</button>
+    </div>
+    <div class="field">
+      <label for="fDate">Fecha</label>
+      <input id="fDate" type="date">
+    </div>
+    <div class="field" id="fAccountField">
+      <label>Cuenta</label>
+      <div id="fAccountGrid" class="accgrid"></div>
+    </div>
+    <div class="field hidden" id="fFromField">
+      <label for="fFrom">De</label>
+      <select id="fFrom"></select>
+    </div>
+    <div class="field hidden" id="fToField">
+      <label for="fTo">A</label>
+      <select id="fTo"></select>
+    </div>
+    <div class="field">
+      <label for="fCategory">Categoría</label>
+      <select id="fCategory"></select>
+      <input id="fNewCategory" type="text" placeholder="Escribe una categoría nueva" class="hidden" style="margin-top:6px">
+    </div>
+    <div class="field">
+      <label for="fSubcategory">Subcategoría</label>
+      <input id="fSubcategory" type="text" placeholder="Opcional">
+    </div>
+    <div class="field">
+      <label for="fAmount">Importe</label>
+      <input id="fAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+    </div>
+    <div class="field hidden" id="fFeeField">
+      <label for="fFee">Comisión (opcional, se registra como gasto en la cuenta origen)</label>
+      <input id="fFee" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+    </div>
+    <div class="field">
+      <label for="fNote">Nota</label>
+      <input id="fNote" type="text" placeholder="Opcional">
+    </div>
+    <div class="field">
+      <label for="fTag">Etiqueta</label>
+      <input id="fTag" type="text" placeholder="Opcional">
+    </div>
+    <div class="field">
+      <label for="fDescription">Descripción</label>
+      <textarea id="fDescription" rows="2" placeholder="Opcional"></textarea>
+    </div>
+    <div class="field">
+      <label for="fPhoto">Foto (opcional)</label>
+      <input id="fPhoto" type="file" accept="image/*" capture="environment">
+      <img id="fPhotoPreview" class="hidden" alt="Foto del movimiento" style="max-width:100%;border-radius:8px;margin-top:8px">
+    </div>
+    <div class="field">
+      <label for="fRepeat">Repetir cada</label>
+      <select id="fRepeat">
+        <option value="none">Ninguna</option>
+        <option value="daily">Diaria</option>
+        <option value="weekly">Semanal</option>
+        <option value="monthly">Mensual</option>
+      </select>
+    </div>
+    <div class="btnrow">
+      <button id="btnSave" class="btn" type="button">Guardar</button>
+      <button id="btnSaveContinue" class="btn secondary" type="button">Continuar</button>
+    </div>
+    <button id="btnDeleteTx" class="btn danger hidden" type="button">Eliminar movimiento</button>
+    <button id="btnCancelForm" class="btn ghost" type="button">Cancelar</button>
+    <p id="formMsg" class="loginmsg"></p>
+  </div>
+</div>
+
+<!-- ============ IMPORTAR EXCEL ============ -->
+<div id="importModal" class="modal-back hidden">
+  <div class="modal">
+    <h2>Importar Excel</h2>
+    <p class="muted">Selecciona el archivo Excel con tus movimientos (12 columnas: fecha, cuenta, categoría, subcategoría, nota, importe, tipo, etiqueta, descripción, importe duplicado, moneda, duplicado). Las transferencias se emparejan por fecha e importe.</p>
+    <div class="field">
+      <label for="importFile">Archivo .xlsx</label>
+      <input id="importFile" type="file" accept=".xlsx,.xls">
+    </div>
+    <div id="importPreview"></div>
+    <div class="btnrow">
+      <button id="btnConfirmImport" class="btn hidden" type="button">Confirmar importación</button>
+      <button id="btnCancelImport" class="btn ghost" type="button">Cancelar</button>
+    </div>
+    <p id="importMsg" class="loginmsg"></p>
+  </div>
+</div>
+
+<script src="./app.js"></script>
+</body>
+</html>
