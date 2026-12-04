@@ -375,6 +375,72 @@ Sin cambios incompatibles al modelo de datos. Caché del service worker: v10.
   patrimonio 12 puntos, último punto = Balance actual; filtros
   cuenta/categoría/búsqueda combinados y limpiar).
 
+## Ronda de mejoras v11 (3 dic 2026, sin subir a GitHub aún)
+
+Sin cambios incompatibles al modelo de datos. Caché del service worker: v11.
+Sin cambios en la lógica del picker ni de la Etiqueta: el código v10 ya era
+correcto y se comprobó con render real (ver abajo).
+
+**Causa raíz de los dos reportes de Victor (21:40 y 21:41, 3 dic 2026): el
+teléfono corría una mezcla desactualizada del caché del Service Worker,
+no el código v10.** La v9 se publicó a las 21:33 y la v10 a las 21:38; las
+capturas llegaron 2–7 minutos después, dentro de la ventana en que el CDN
+de GitHub Pages / el caché HTTP aún servían copias viejas. Pruebas:
+
+1. **Problema 1 (picker en una columna):** el `styles.css` de v8 tiene
+   `.picker-options { display: flex; flex-direction: column; }` (sin
+   retícula). Al cargar index.html+app.js v10 con ese CSS viejo en
+   Chromium real, el picker sale en UNA columna a lo ancho completo,
+   idéntico a la captura de Victor. Con el CSS v10 sale en 2 columnas
+   (`grid-template-columns: 178px 178px` a 390 px de ancho).
+2. **Problema 2 (Etiqueta "Sin etiqueta" sin poder agregar):** el `app.js`
+   de v8 no contiene `fTagBtn`, `openTagPicker` ni el texto "Sin
+   etiqueta" (0 ocurrencias, verificado en el repo). Con el index.html
+   v10 (botón Etiqueta con "Sin etiqueta" y chevron) + el app.js viejo,
+   el botón no tiene listener: al tocarlo no pasa nada y no se puede
+   agregar etiqueta. Con el app.js v10 el flujo completo funciona
+   (abrir picker, elegir existente, "Escribir otra…" → campo de texto
+   con foco → guardar con la etiqueta nueva).
+3. El repo en GitHub ya está en v10 (commit f753639e) y el código v10
+   pasa el render real sin errores JS: la falla estaba en el teléfono,
+   no en la lógica.
+
+**Cambios (solo 2 archivos):**
+
+1. **`sw.js`: caché `controlgastos-v11` + instalación con
+   `fetch(u, { cache: 'reload' })` en vez de `cache.addAll`.** La
+   instalación ya no acepta copias viejas del CDN/caché HTTP: siempre
+   guarda los archivos actuales, así no se vuelve a instalar una mezcla
+   de versiones aunque se publique dos veces con minutos de diferencia.
+   Si una descarga falla, la instalación falla como antes y sigue el SW
+   viejo. `skipWaiting`, limpieza de cachés viejos, `clients.claim` y el
+   `fetch` cache-first no cambian.
+2. **`app.js`: `reg.update()` también al volver a la app
+   (`visibilitychange` cuando la página deja de estar oculta).** Una PWA
+   en segundo plano no recarga la página; con esto, cada vez que Victor
+   reabre la app se comprueba si hay SW nuevo y aparece el banner
+   "Hay una nueva versión" → "Actualizar ahora" (el banner sigue igual).
+
+**Qué debe hacer Victor al recibir v11:** abrir la app (o recargarla);
+si aparece el banner "Hay una nueva versión", tocar "Actualizar ahora"
+y esperar a que recargue. Si no aparece el banner, cerrar la app por
+completo (quitarla del selector de apps) y volver a abrirla. Después de
+eso el picker de categoría debe verse en 2 columnas y la Etiqueta debe
+abrir el selector con "Escribir otra…" al final.
+
+### Verificación de esta ronda
+
+- `node --check` OK en `app.js` y `sw.js`; `CACHE_NAME = 'controlgastos-v11'`.
+- Prueba jsdom (`/tmp/cg-v11-test/test-v11.js`): sin errores JS no
+  capturados; picker de categoría abre con retícula (2 columnas) y
+  búsqueda arriba; flujo de Etiqueta — elegir existente y escribir una
+  nueva — guarda el valor correcto; banner de actualización presente.
+- Render real en Chromium headless (390 px y 1200 px, con datos de
+  prueba): picker de categoría en 2 columnas en teléfono y 3 en
+  escritorio, búsqueda a lo ancho completo, seleccionada en naranja con
+  ✓; flujo de Etiqueta completo con guardado; capturas en
+  `/tmp/cg-v11-test/`.
+
 ## Notas
 
 - Sin librerías externas salvo Firebase (gstatic) y SheetJS (CDN, solo al

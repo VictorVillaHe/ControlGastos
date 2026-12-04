@@ -2613,6 +2613,14 @@ function showUpdateBanner() {
         });
       });
       setInterval(function () { reg.update(); }, 60 * 60 * 1000);
+      /* v11: comprobar actualizaciones también al volver a la app. Una
+         PWA en segundo plano no recarga la página, así que sin esto el
+         teléfono podía quedarse con el SW viejo aunque ya hubiera una
+         versión nueva publicada (eso dejó a Victor con la mezcla
+         vieja/nueva de v9+v10). */
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) reg.update();
+      });
     }).catch(function (e) { console.warn('SW no registrado:', e); });
     navigator.serviceWorker.addEventListener('controllerchange', function () { showUpdateBanner(); });
   }
