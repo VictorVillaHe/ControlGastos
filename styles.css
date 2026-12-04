@@ -467,16 +467,29 @@ button.dayhead:active { opacity: .65; }
 .picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .picker-head h3 { flex: 1; margin: 0; font-size: 16px; }
 #pickerSearch { margin-bottom: 10px; }
-.picker-options { display: flex; flex-direction: column; gap: 4px; }
-.pickopt {
-  display: flex; align-items: center; gap: 10px;
-  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-  padding: 11px 12px; width: 100%; text-align: left; color: var(--text); font-size: 15px;
+/* Ronda dic 2026 (v9): la lista de opciones del picker es una retícula de
+   varias columnas para verse más condensada: 2 columnas en teléfono y 3 en
+   pantallas anchas (≥900px). La búsqueda sigue arriba a lo ancho completo
+   (está fuera de #pickerOptions). Solo variables de tema, así funciona en
+   modo claro y oscuro. */
+.picker-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.picker-options .muted { grid-column: 1 / -1; }
+@media (min-width: 900px) {
+  .picker-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-.pickopt .pickopt-ic { font-size: 19px; width: 26px; text-align: center; flex-shrink: 0; }
+.pickopt {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px; width: 100%; text-align: left; color: var(--text); font-size: 15px;
+}
+.pickopt .pickopt-ic { font-size: 18px; width: 22px; text-align: center; flex-shrink: 0; }
 .pickopt-label { flex: 1; min-width: 0; }
-.pickopt-sub { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; }
-.pickopt-check { color: var(--accent); font-weight: 700; font-size: 17px; width: 20px; text-align: right; flex-shrink: 0; }
+/* El texto de la opción se envuelve como máximo a 2 líneas (p. ej.
+   "Salidas con grupos de amigos") sin romper la retícula; el sub (saldo)
+   queda en su propia línea, cortado con puntos suspensivos si no cabe. */
+.pickopt-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-clamp: 2; overflow: hidden; overflow-wrap: break-word; }
+.pickopt-sub { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pickopt-check { color: var(--accent); font-weight: 700; font-size: 16px; width: 18px; text-align: right; flex-shrink: 0; }
 .pickopt.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
 .pickopt.sel .pickopt-sub { color: rgba(255,255,255,.85); }
 .pickopt.sel .pickopt-check { color: #fff; }

@@ -1595,7 +1595,7 @@ function renderPickerList(q) {
     var sel = o.value === pickerCfg.selected;
     return '<button type="button" class="pickopt' + (sel ? ' sel' : '') + '" onclick="pickOption(' + i + ')">' +
       (o.icon ? '<span class="pickopt-ic">' + esc(o.icon) + '</span>' : '') +
-      '<span class="pickopt-label">' + esc(o.label) + (o.sub ? '<span class="pickopt-sub">' + esc(o.sub) + '</span>' : '') + '</span>' +
+      '<span class="pickopt-label"><span class="pickopt-text">' + esc(o.label) + '</span>' + (o.sub ? '<span class="pickopt-sub">' + esc(o.sub) + '</span>' : '') + '</span>' +
       '<span class="pickopt-check" aria-hidden="true">' + (sel ? '✓' : '') + '</span></button>';
   }).join('') || '<p class="muted">Sin resultados para esa búsqueda.</p>';
 }
@@ -1666,7 +1666,7 @@ function openForm(kind, editId, dateISO) {
   $('formTitle').textContent = editId ? 'Editar movimiento' : 'Nuevo movimiento';
   $('fDate').value = dateISO || todayISO();
   $('fSubcategory').value = ''; $('fSubNew').value = ''; $('fAmount').value = ''; $('fNote').value = '';
-  $('fTag').value = ''; $('fDescription').value = ''; $('fFee').value = '';
+  $('fTag').value = ''; $('fTagNew').value = ''; $('fTagNew').classList.add('hidden'); $('fDescription').value = ''; $('fFee').value = '';
   $('fRepeat').value = 'none';
   syncRepeatBtn();
   $('fNewCategory').value = ''; $('fNewCategory').classList.add('hidden');
@@ -1730,6 +1730,7 @@ function setFormKind(kind) {
   $('fFeeField').classList.toggle('hidden', !isTr);
   refreshCategorySelect();
   refreshSubcategoryField(true);
+  refreshTagField(true);
   renderAccountGrid();
   refreshTransferSelects();
 }
@@ -1887,6 +1888,69 @@ function chosenSubcategory() {
   }
   return ($('fSubcategory').value || '').trim();
 }
+/* Etiqueta (ronda dic 2026 v9): selector propio como la subcategoría.
+   Opciones = etiquetas distintas ya usadas en los movimientos de la
+   cartera actual, ordenadas por frecuencia de uso (las más usadas
+   primero; a igual frecuencia, alfabético). "Sin etiqueta" arriba y
+   "✏️ Escribir otra…" al final, que muestra el texto libre para una
+   etiqueta nueva: se guarda con el movimiento y aparece como opción en
+   aperturas futuras (sale de curTransactions()). El valor real vive en
+   el <input type="hidden" id="fTag">; chosenTag() resuelve "__other__"
+   al texto libre, así saveForm guarda el mismo formato de siempre
+   (tag: string). En edición, si la etiqueta guardada ya no está en la
+   lista se agrega como opción, como con las categorías. */
+var formTagOptions = [];
+function tagCounts() {
+  var counts = {};
+  Object.values(curTransactions()).forEach(function (t) {
+    var tag = (t.tag || '').trim();
+    if (tag) counts[tag] = (counts[tag] || 0) + 1;
+  });
+  return Object.keys(counts).sort(function (a, b) {
+    if (counts[b] !== counts[a]) return counts[b] - counts[a];
+    return a.localeCompare(b, 'es');
+  });
+}
+function tagLabel(v) {
+  if (v === '') return 'Sin etiqueta';
+  if (v === '__other__') return 'Escribir otra…';
+  return v;
+}
+function refreshTagField(keepValue) {
+  var sel = $('fTag'), other = $('fTagNew');
+  var tags = tagCounts();
+  var prev = keepValue ? (sel.value === '__other__' ? (other.value || '').trim() : (sel.value || '')) : '';
+  /* En edición, la etiqueta guardada que ya no está en la lista se
+     agrega como opción para que siga visible y seleccionada. */
+  if (prev && tags.indexOf(prev) < 0) tags = tags.concat([prev]);
+  formTagOptions = [{ value: '', label: 'Sin etiqueta' }]
+    .concat(tags.map(function (t) { return { value: t, label: t }; }))
+    .concat([{ value: '__other__', label: 'Escribir otra…', icon: '✏️' }]);
+  sel.value = prev || '';
+  other.value = '';
+  other.classList.add('hidden');
+  setSelectBtnLabel('fTagBtn', tagLabel(sel.value));
+}
+function openTagPicker() {
+  openPicker({
+    title: 'Etiqueta', options: formTagOptions, selected: $('fTag').value,
+    searchable: formTagOptions.length > 6,
+    onPick: function (v) {
+      $('fTag').value = v;
+      setSelectBtnLabel('fTagBtn', tagLabel(v));
+      onTagSelectChange();
+    }
+  });
+}
+function onTagSelectChange() {
+  var other = $('fTagNew');
+  if ($('fTag').value === '__other__') { other.classList.remove('hidden'); other.focus(); }
+  else { other.value = ''; other.classList.add('hidden'); }
+}
+function chosenTag() {
+  if ($('fTag').value === '__other__') return ($('fTagNew').value || '').trim();
+  return ($('fTag').value || '').trim();
+}
 function onPhotoChange(ev) {
   var file = ev.target.files && ev.target.files[0];
   if (!file) return;
@@ -1938,7 +2002,7 @@ async function saveForm(keepOpen) {
     subcategory: chosenSubcategory(),
     note: ($('fNote').value || '').trim(),
     amount: Math.round(amount * 100) / 100,
-    tag: ($('fTag').value || '').trim(),
+    tag: chosenTag(),
     description: ($('fDescription').value || '').trim(),
     createdAt: Date.now()
   };
@@ -2239,6 +2303,7 @@ function wireUp() {
   $('pickerSearch').addEventListener('input', function (e) { renderPickerList(e.target.value); });
   $('fCategoryBtn').addEventListener('click', openCategoryPicker);
   $('fSubSelectBtn').addEventListener('click', openSubcategoryPicker);
+  $('fTagBtn').addEventListener('click', openTagPicker);
   $('fFromBtn').addEventListener('click', openFromPicker);
   $('fToBtn').addEventListener('click', openToPicker);
   $('fRepeatBtn').addEventListener('click', openRepeatPicker);
