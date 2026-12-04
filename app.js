@@ -79,6 +79,11 @@ var statsCustomFrom = '', statsCustomTo = '';
    Vive solo en memoria; cambiar de pestaña lo conserva (como las demás
    vistas), y el doble toque en Estad. lo cierra (resetSectionHome). */
 var catDetail = null;
+/* Ronda dic 2026 (v13): detalle de un gasto repetido en Estadísticas.
+   { key } o null (clave del grupo: 'D|<descripción normalizada>' o
+   'C|<categoría>|<importe>'). Vive solo en memoria; el doble toque en
+   Estad. lo cierra (resetSectionHome), igual que catDetail. */
+var repDetail = null;
 /* Ronda dic 2026 (v10): filtros de Transacciones (cuenta y categoría).
    '' = todas. Solo afectan a Diario y Mensual; se combinan con la
    búsqueda de texto. Persisten al cambiar de mes/vista hasta que se
@@ -455,7 +460,7 @@ function openWalletPicker() {
    sección; solo tocar la ya activa resetea. */
 function resetSectionHome(tab) {
   if (tab === 'trans') { transView = 'daily'; calDay = null; hideDaySheet(); }
-  else if (tab === 'stats') { statsMode = 'month'; catDetail = null; }
+  else if (tab === 'stats') { statsMode = 'month'; catDetail = null; repDetail = null; }
   else if (tab === 'accounts') { accountsView = 'list'; detailAccId = null; openAccMenuId = null; closeAccEdit(); }
   else if (tab === 'more') { moreView = 'main'; }
 }
@@ -505,9 +510,15 @@ function monthTxsFor(ym) {
 }
 function monthTxs() { return monthTxsFor(currentMonth); }
 function sums(list) {
-  /* Respeta "Incluir en el Total": los movimientos de cuentas excluidas no suman. */
+  /* Respeta "Incluir en el Total": los movimientos de cuentas excluidas no suman.
+     Ronda dic 2026 (v13): 'Modificar saldo' no es flujo real (ver isRealFlow):
+     un ajuste mueve el saldo de la cuenta, pero no es un ingreso ni un gasto,
+     así que no suma aquí. Antes sí sumaba y la comparativa de Estadísticas
+     decía Ingresos $25,000 / Gastos $2,500 mientras el pastel de la misma
+     pantalla decía $20,000 / $1,800 con los mismos datos. */
   var inc = 0, exp = 0;
   list.forEach(function (t) {
+    if (!isRealFlow(t)) return;
     var a = t.accountId ? curAccounts()[t.accountId] : null;
     if (a && !accIncluded(a)) return;
     if (t.type === 'income') inc += +t.amount || 0;
@@ -658,6 +669,9 @@ function calendarHTML(list) {
   var startDow = (first.getDay() + 6) % 7; /* lunes = 0 */
   var perDay = {};
   list.forEach(function (t) {
+    /* Ronda dic 2026 (v13): 'Modificar saldo' no es flujo real y no suma
+       en las celdas del calendario (igual que en sums()). */
+    if ((t.category || '') === 'Modificar saldo') return;
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return;
     var d = dateOnly(t.date);
@@ -734,6 +748,9 @@ function monthlyHTML(list) {
   var byCat = {};
   list.forEach(function (t) {
     if (t.type !== 'income' && t.type !== 'expense') return;
+    /* Ronda dic 2026 (v13): 'Modificar saldo' no es flujo real y no sale
+       como categoría en el resumen mensual. */
+    if ((t.category || '') === 'Modificar saldo') return;
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return;
     var k = (t.type === 'income' ? 'I|' : 'G|') + (t.category || 'General');
@@ -754,19 +771,27 @@ function totalHTML(list) {
   var spent = {};
   list.forEach(function (t) {
     if (t.type !== 'expense') return;
+    /* Ronda dic 2026 (v13): 'Modificar saldo' no es flujo real y no sale
+       como categoría presupuestable. */
+    if ((t.category || '') === 'Modificar saldo') return;
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return;
     spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0);
   });
   var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets())));
+  /* Por si hubiera un presupuesto guardado con ese nombre, tampoco sale. */
+  cats.delete('Modificar saldo');
   if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Agrega un gasto y luego ponle límite aquí.</p>';
   cats.forEach(function (cat) {
     var lim = (curBudgets()[cat] || {}).limit || 0;
     var used = spent[cat] || 0;
-    var pct = lim > 0 ? Math.min(100, Math.round(used / lim * 100)) : 0;
+    /* Ronda dic 2026 (v13): el % es el real, sin tope en 100 (antes Total
+       decía "100% usado" y el detalle de la categoría "160% usado" con los
+       mismos datos). La barra sí se topa en 100% para no desbordar. */
+    var pct = lim > 0 ? Math.round(used / lim * 100) : 0;
     var over = lim > 0 && used > lim;
     html += '<div class="budget"><div class="bhead"><span>' + esc(cat) + '</span><span>' + fmt(used) + (lim > 0 ? ' / ' + fmt(lim) : '') + '</span></div>' +
-      '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + pct + '%"></div></div>' +
+      '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
       (lim > 0 ? '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(used - lim) + '</span>' : '') + '</div>' : '<div class="small">Sin límite</div>') +
       '<button class="linkbtn" type="button" onclick="editBudget(\'' + esc(cat.replace(/'/g, "\\'")) + '\')">Cambiar límite</button></div>';
   });
@@ -956,12 +981,16 @@ function topExpensesHTML(list) {
 /* 2b. Gastos repetidos del periodo. Definición simple: misma descripción
    normalizada (minúsculas, sin acentos, sin espacios extra) que aparece
    2 o más veces. Si la descripción está vacía, se agrupa por categoría +
-   importe igual. Tocar un grupo abre el movimiento más reciente de ese
-   grupo (su edición). */
+   importe igual. */
 function normDesc(s) {
   return normText(s || '').replace(/\s+/g, ' ').trim();
 }
-function repeatedExpensesHTML(list) {
+/* Grupos de gastos repetidos de una lista (la del periodo de Estadísticas),
+   de mayor a menor total, con sus movimientos (más recientes primero).
+   Lo usan la tarjeta "Gastos que se repiten" y el detalle del grupo
+   (openRepDetail), así la lista del detalle es exactamente la que suma
+   el total de la fila. */
+function repeatedGroups(list) {
   var groups = {};
   list.forEach(function (t) {
     if (t.type !== 'expense' || (t.category || '') === 'Modificar saldo') return;
@@ -972,27 +1001,73 @@ function repeatedExpensesHTML(list) {
     var g = groups[key];
     if (!g) {
       g = groups[key] = {
+        key: key,
         label: d ? (t.description || '').trim() : (t.category || 'General') + ' · ' + fmt(t.amount),
-        count: 0, total: 0, latest: null
+        count: 0, total: 0, latest: null, txs: []
       };
     }
     g.count++;
     g.total += +t.amount || 0;
+    g.txs.push(t);
     if (!g.latest || String(t.date) >= String(g.latest.date)) g.latest = t;
   });
-  var arr = Object.keys(groups).map(function (k) { return groups[k]; })
+  return Object.keys(groups).map(function (k) { return groups[k]; })
     .filter(function (g) { return g.count >= 2; })
     .sort(function (a, b) { return b.total - a.total; })
     .slice(0, 10);
+}
+function repeatedExpensesHTML(list) {
+  var arr = repeatedGroups(list);
   if (!arr.length) return '<div class="card"><h3>Gastos que se repiten</h3><p class="muted">Ningún gasto se repite en este periodo.</p></div>';
-  var html = '<div class="card"><h3>Gastos que se repiten</h3><p class="small">Misma descripción 2 o más veces en el periodo (sin descripción, misma categoría e importe).</p>';
+  /* Ronda dic 2026 (v13): tocar un grupo ya no abre la edición del
+     movimiento más reciente, sino el detalle del grupo con sus
+     movimientos individuales (openRepDetail). */
+  var html = '<div class="card"><h3>Gastos que se repiten</h3><p class="small">Misma descripción 2 o más veces en el periodo (sin descripción, misma categoría e importe). Toca un grupo para ver sus movimientos.</p>';
   arr.forEach(function (g) {
-    html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(g.latest._id) + '\')">' +
+    html += '<button type="button" class="txrow" onclick="openRepDetail(\'' + esc(encodeURIComponent(g.key)) + '\')">' +
       '<span class="cat"><b>' + esc(g.label) + '</b>' +
       '<span>' + g.count + (g.count === 1 ? ' vez' : ' veces') + ' en el periodo · último: ' + esc(shortDate(dateOnly(g.latest.date))) + '</span></span>' +
       '<span class="amt expense">' + fmt(g.total) + '</span></button>';
   });
   return html + '</div>';
+}
+/* ---------- Detalle de un gasto repetido (ronda dic 2026, v13) ----------
+   Como el detalle de categoría (v12): tocar un grupo de "Gastos que se
+   repiten" abre esta vista con sus movimientos individuales (cada
+   ocurrencia con su fecha, cuenta e importe); tocar uno abre su edición
+   (txRowHTML → editTx), como en el resto de la app. Al final hay un
+   hueco (.fab-clear) para que el botón + flotante no tape la última
+   fila. Si el grupo ya no existe en el periodo (p. ej. se borró un
+   movimiento desde otra vista), se avisa y se puede volver. */
+function openRepDetail(key) {
+  repDetail = { key: decodeURIComponent(key) };
+  renderStats();
+}
+function closeRepDetail() { repDetail = null; renderStats(); }
+function repDetailHTML() {
+  var r = statsRange();
+  var list = txsInRange(r.from, r.to);
+  var g = null;
+  repeatedGroups(list).forEach(function (x) { if (x.key === repDetail.key) g = x; });
+  var head = '<button class="backbtn" type="button" onclick="closeRepDetail()">← Volver</button>';
+  if (!g) return head + '<div class="card"><h3>Gasto repetido</h3><p class="muted">Este grupo ya no tiene movimientos repetidos en este periodo.</p></div>';
+  var html = head + '<div class="card"><h3>' + esc(g.label) + '</h3>' +
+    '<p class="small">' + g.count + (g.count === 1 ? ' vez' : ' veces') + ' en ' + esc(r.label) + '</p>' +
+    '<p class="catdetail-total neg">' + fmt(g.total) + '</p>' +
+    '<p class="small">Solo flujo real (sin transferencias ni ajustes de saldo) · cuentas con "Incluir en el Total".</p></div>';
+  /* Ocurrencias agrupadas por día (como catTxsHTML): el encabezado de día
+     da la fecha y cada fila (txRowHTML) muestra cuenta e importe; al
+     tocarla se abre su edición. */
+  var byDay = {};
+  g.txs.forEach(function (t) { var day = dateOnly(t.date); (byDay[day] = byDay[day] || []).push(t); });
+  html += '<div class="card"><h3>Movimientos</h3>';
+  Object.keys(byDay).sort().reverse().forEach(function (day) {
+    var dayTxs = byDay[day];
+    var net = dayTxs.reduce(function (a, t) { return a - (+t.amount || 0); }, 0);
+    html += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(net) + '</span></div>';
+    dayTxs.forEach(function (t) { html += txRowHTML(t); });
+  });
+  return html + '</div><div class="fab-clear" aria-hidden="true"></div>';
 }
 /* 3. Evolución del patrimonio: Balance (Capital − A deber) mes a mes,
    últimos 12 meses, caminando hacia atrás desde los saldos actuales.
@@ -1062,9 +1137,15 @@ function netWorthHistoryHTML() {
     var cls = last ? 'pt-last' : (p.estimated ? 'pt-est' : 'pt');
     svg += '<circle class="' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(p.balance).toFixed(1) + '" r="' + (last ? 5 : 3.5) + '" data-ym="' + esc(p.ym) + '" data-balance="' + Math.round(p.balance * 100) / 100 + '"/>';
     if (last) svg += '<text class="vlab lastval" x="' + X(i).toFixed(1) + '" y="' + Math.max(12, Y(p.balance) - 10).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(p.balance)) + '</text>';
-    if (i % 2 === 0 || last) {
+    /* Ronda dic 2026 (v13): la última etiqueta iba centrada sobre el
+       último punto (x = W - padR) y se cortaba por el borde derecho del
+       SVG, leyéndose "nov 26dic 26". Ahora va anclada al final, y se
+       salta la etiqueta par anterior (i = nº de puntos - 2) para que no
+       se solape con ella: dos etiquetas vecinas quedan a ~26px y cada
+       una mide ~30px. */
+    if ((i % 2 === 0 && i !== pts.length - 2) || last) {
       var mp = p.ym.split('-');
-      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
+      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (last ? 'end' : 'middle') + '">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
     }
   });
   svg += '</svg>';
@@ -1078,12 +1159,17 @@ function netWorthHistoryHTML() {
     ' El punto más reciente (●) es tu Balance actual.</p></div>';
 }
 function renderStats() {
-  /* Ronda dic 2026 (v12): si hay un detalle de categoría abierto, la
-     pestaña muestra solo el detalle (sin selector de periodo); ← Volver
-     o el doble toque en Estad. lo cierran. */
+  /* Ronda dic 2026 (v12/v13): si hay un detalle de categoría o de gasto
+     repetido abierto, la pestaña muestra solo el detalle (sin selector
+     de periodo); ← Volver o el doble toque en Estad. lo cierran. */
   if (catDetail) {
     $('statsNav').innerHTML = '';
     $('statsContent').innerHTML = catDetailHTML();
+    return;
+  }
+  if (repDetail) {
+    $('statsNav').innerHTML = '';
+    $('statsContent').innerHTML = repDetailHTML();
     return;
   }
   var r = statsRange();
@@ -1338,9 +1424,12 @@ function catLineChartHTML(d) {
     var cls = last ? (d.kind === 'income' ? 'pt-last' : 'pt-last-exp') : (d.kind === 'income' ? 'pt' : 'pt-exp');
     svg += '<circle class="' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(p.total).toFixed(1) + '" r="' + (last ? 5 : 3.5) + '" data-ym="' + esc(p.ym) + '" data-total="' + Math.round(p.total * 100) / 100 + '"/>';
     if (last) svg += '<text class="vlab lastval" x="' + X(i).toFixed(1) + '" y="' + Math.max(12, Y(p.total) - 10).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(p.total)) + '</text>';
-    if (i % 2 === 0 || last) {
+    /* Ronda dic 2026 (v13): igual que en Patrimonio — la última etiqueta
+       va anclada al final para no cortarse, y se salta la etiqueta par
+       anterior para que no se solape con ella. */
+    if ((i % 2 === 0 && i !== pts.length - 2) || last) {
       var mp = p.ym.split('-');
-      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
+      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (last ? 'end' : 'middle') + '">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
     }
   });
   svg += '</svg>';

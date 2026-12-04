@@ -94,6 +94,11 @@ input, select, textarea { font-family: inherit; font-size: 15px; }
   font-size: 30px; line-height: 1;
   box-shadow: 0 3px 10px rgba(0,0,0,.35);
 }
+/* Ronda dic 2026 (v13): hueco al final del detalle de gasto repetido para
+   que el botón + flotante (ocupa de 78px a 134px desde abajo) no tape la
+   última fila: con 72px, al bajar del todo la última fila queda por
+   encima del botón. */
+.fab-clear { height: 72px; }
 
 /* Selector de mes */
 .monthnav { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -271,13 +276,20 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
    grupos se distinguen por el encabezado (icono + nombre + total + nº de
    cuentas), la separación entre secciones y el colapso al tocarlo. */
 .accgroup-head {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--accent);
   border-radius: 10px; padding: 12px; margin: 18px 0 8px; cursor: pointer;
 }
-.accgroup-ic { font-size: 24px; }
-.accgroup-name { font-size: 17px; font-weight: 700; flex: 1; }
-.accgroup-meta { font-size: 12px; color: var(--muted); }
+.accgroup-ic { font-size: 24px; flex-shrink: 0; }
+/* Ronda dic 2026 (v13): la cabecera se desbordaba a 390px ("Tarjeta de
+   crédito" en 3 líneas, "1 cuenta" en 2 y el chevron medio recortado:
+   scrollWidth 374 > clientWidth 361). Con flex-wrap el total ("Saldo a
+   pagar: $ X") baja a una segunda línea cuando no cabe, y con
+   flex-basis auto el nombre conserva su ancho de contenido: antes, con
+   flex: 1 (basis 0), el nombre se encogía a lo que sobraba (~65px) y se
+   partía en 3 líneas aunque hubiera sitio en la segunda línea. */
+.accgroup-name { font-size: 17px; font-weight: 700; flex: 1 1 auto; min-width: 0; }
+.accgroup-meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .accgroup-total { font-size: 16px; white-space: nowrap; }
 /* Separación generosa entre grupos + divisor visible. */
 .accgroup-rows { display: block; margin-bottom: 22px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
@@ -325,9 +337,13 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 .runbal { font-size: 11px; color: var(--muted); font-weight: 400; white-space: nowrap; }
 
 /* Extra 4. Comparativa con el mes anterior */
-.cmp-row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.cmp-row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 14px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .cmp-row:last-of-type { border-bottom: none; }
-.cmp-row span:last-child { white-space: nowrap; }
+/* Ronda dic 2026 (v13): los importes no se parten a mitad ("Gastos
+   $ 5,800.00 → $ / 11,989.00"): nowrap en los tres tramos y, si la fila
+   no cabe a 390px, el tramo de la flecha baja entero a la línea siguiente
+   en vez de partirse el importe. */
+.cmp-row span { white-space: nowrap; }
 
 /* 9. Escritorio (el móvil queda igual) */
 @media (min-width: 900px) {
@@ -390,7 +406,7 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 /* 2. Grupos de cuentas colapsables (tarjetas neutras, sin tintados).
    Tocar el encabezado del grupo lo contrae/expande; el estado vive en
    memoria (collapsedGroups en app.js), no se persiste. */
-.collapse-chev { font-size: 18px; color: var(--muted); }
+.collapse-chev { font-size: 18px; color: var(--muted); flex-shrink: 0; }
 .accgroup-rows.collapsed { display: none; }
 
 /* 5. Detalle de un día del Calendario como bottom sheet. */
@@ -480,14 +496,20 @@ button.dayhead:active { opacity: .65; }
 .pickopt {
   display: flex; align-items: center; gap: 8px;
   background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-  padding: 10px; width: 100%; text-align: left; color: var(--text); font-size: 15px;
+  padding: 8px; width: 100%; text-align: left; color: var(--text); font-size: 15px;
 }
 .pickopt .pickopt-ic { font-size: 18px; width: 22px; text-align: center; flex-shrink: 0; }
 .pickopt-label { flex: 1; min-width: 0; }
 /* El texto de la opción se envuelve como máximo a 2 líneas (p. ej.
    "Salidas con grupos de amigos") sin romper la retícula; el sub (saldo)
-   queda en su propia línea, cortado con puntos suspensivos si no cabe. */
-.pickopt-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-clamp: 2; overflow: hidden; overflow-wrap: break-word; }
+   queda en su propia línea, cortado con puntos suspensivos si no cabe.
+   Ronda dic 2026 (v13): "Entretenimiento" se partía a mitad de palabra
+   ("Entretenimient / o") por overflow-wrap: break-word. Ahora las
+   palabras no se cortan dentro: guionado automático en español
+   (html lang="es"); a 14px la palabra cabe entera en la columna a 390px
+   y, si alguna palabra aún no cupiera, se corta con elipsis al final de
+   la segunda línea en vez de partirse o recortarse en silencio. */
+.pickopt-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-clamp: 2; overflow: hidden; overflow-wrap: normal; word-break: normal; hyphens: auto; text-overflow: ellipsis; font-size: 14px; }
 .pickopt-sub { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pickopt-check { color: var(--accent); font-weight: 700; font-size: 16px; width: 18px; text-align: right; flex-shrink: 0; }
 .pickopt.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
