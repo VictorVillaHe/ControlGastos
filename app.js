@@ -55,17 +55,30 @@ function isTransfer(tx) { return tx.type === 'transfer_in' || tx.type === 'trans
 /* ---------- Estado ---------- */
 var fbAuth = null, fbDb = null, auth = null, db = null, fbReady = false;
 var currentUser = null, listenersOn = false, recurringDone = false;
-var dataLoaded = { accounts: false, transactions: false }; /* instantáneas iniciales recibidas */
+var dataLoaded = { accounts: false, transactions: false, categories: false }; /* instantáneas iniciales recibidas */
 var profile = { name: '', email: '', currency: 'MXN' };
 var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {};
+var categories = {}; /* users/{uid}/categories — gestionadas por el usuario */
+var categoriesSeedAttempted = false;
 var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions} */
 var walletListeners = {};
 var currentWalletId = 'personal';
-var currentTab = 'trans';
+var currentTab = 'accounts'; /* Ronda dic 2026 (4): la app abre en Cuentas */
 var transView = 'daily';
 var currentMonth = monthOf(todayISO());
 var searchQuery = '';
 var transSearchQuery = '';
+var calDay = null; /* ISO del día tocado en el Calendario (detalle del día) */
+/* Ronda dic 2026 (2): periodo de Estadísticas */
+var statsMode = 'month'; /* week | month | year | custom */
+var statsYear = new Date().getFullYear();
+var statsWeekStart = null; /* ISO del lunes de la semana mostrada */
+var statsCustomFrom = '', statsCustomTo = '';
+/* Ronda dic 2026 (1): pantalla de Categorías dentro de Más */
+var moreView = 'main'; /* main | categories */
+var catKindView = 'expense'; /* expense | income */
+var collapsedCats = {}; /* id de categoría -> true (subcategorías colapsadas) */
+var editingCatNameId = null;
 /* Ronda dic 2026: vista de cuentas (list | manage | detail) y detalle por cuenta. */
 var accountsView = 'list';
 var detailAccId = null, detailTab = 'daily', detailMonth = currentMonth, detailYear = String(new Date().getFullYear());
@@ -242,10 +255,12 @@ function attachListeners() {
   fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = s.val() || {}; dataLoaded.accounts = true; render(); });
   fbDb.onValue(fbDb.ref(db, base + '/transactions'), function (s) {
     transactions = s.val() || {}; dataLoaded.transactions = true;
+    ensureCategoriesSeeded();
     render();
     if (!recurringDone) { recurringDone = true; generateRecurring(); }
   });
   fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = s.val() || {}; render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = s.val() || {}; dataLoaded.categories = true; ensureCategoriesSeeded(); render(); });
   fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) { recurring = s.val() || {}; });
   fbDb.onValue(fbDb.ref(db, base + '/myWallets'), function (s) {
     myWallets = s.val() || {};
@@ -262,6 +277,66 @@ function attachWalletListener(wid) {
     walletData[wid] = { name: d.name || 'Cartera conjunta', ownerUid: d.ownerUid, members: d.members || {}, accounts: d.accounts || {}, transactions: d.transactions || {} };
     renderWalletSelect(); render();
   });
+}
+
+/* ---------- Categorías gestionadas (ronda dic 2026, punto 1) ----------
+   Nodo users/{uid}/categories/{id} = {name, kind: 'expense'|'income',
+   subcategories: [nombres], order: número}. Son del USUARIO (no por
+   cartera): el formulario las usa tanto en su cartera como en una conjunta.
+   'Modificar saldo' nunca es categoría gestionable. */
+/* Siembra inicial (una sola vez): derivar categorías y subcategorías de los
+   movimientos que el usuario YA tiene, en orden de primera aparición.
+   Se excluyen transferencias y la categoría de sistema 'Modificar saldo'.
+   Después se gestionan explícitamente: ya no se vuelve a sembrar solo. */
+function deriveCategoriesFromTransactions(txs) {
+  var byKind = { income: [], expense: [] };
+  var seen = { income: {}, expense: {} };
+  var sorted = Object.values(txs || {}).filter(function (t) { return t; })
+    .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || (a.createdAt || 0) - (b.createdAt || 0); });
+  sorted.forEach(function (t) {
+    if (t.type !== 'income' && t.type !== 'expense') return;
+    var cat = (t.category || 'General').trim() || 'General';
+    if (cat === 'Modificar saldo') return;
+    var kind = t.type;
+    var entry = seen[kind][cat];
+    if (!entry) {
+      entry = { name: cat, kind: kind, subcategories: [], order: byKind[kind].length };
+      byKind[kind].push(entry);
+      seen[kind][cat] = entry;
+    }
+    var sub = (t.subcategory || '').trim();
+    if (sub && entry.subcategories.indexOf(sub) < 0) entry.subcategories.push(sub);
+  });
+  var out = {};
+  ['income', 'expense'].forEach(function (kind) {
+    byKind[kind].forEach(function (c) { out[uid()] = c; });
+  });
+  return out;
+}
+function ensureCategoriesSeeded() {
+  if (categoriesSeedAttempted || !fbReady || !currentUser) return;
+  if (!dataLoaded.transactions || !dataLoaded.categories) return;
+  categoriesSeedAttempted = true; /* se intente o no: solo una vez por sesión */
+  if (Object.keys(categories).length > 0) return; /* ya hay categorías gestionadas */
+  var seeded = deriveCategoriesFromTransactions(transactions);
+  if (!Object.keys(seeded).length) return;
+  fbDb.set(fbDb.ref(db, 'users/' + currentUser.uid + '/categories'), seeded)
+    .catch(function (e) { console.warn('No se pudieron sembrar categorías:', e); });
+}
+function sortedCategories(kind) {
+  return Object.entries(categories).map(function (kv) { var c = kv[1]; c._id = kv[0]; return c; })
+    .filter(function (c) { return c && c.kind === kind && c.name !== 'Modificar saldo'; })
+    .sort(function (a, b) { return (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)); });
+}
+function managedCategoryNames(kind) { return sortedCategories(kind).map(function (c) { return c.name; }); }
+function categoryByName(name, kind) {
+  var list = sortedCategories(kind);
+  for (var i = 0; i < list.length; i++) if (list[i].name === name) return list[i];
+  return null;
+}
+function countCategoryTxs(name, kind) {
+  var type = kind === 'income' ? 'income' : 'expense';
+  return Object.values(transactions).filter(function (t) { return t.type === type && (t.category || '') === name; }).length;
 }
 
 /* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
@@ -319,10 +394,21 @@ function renderWalletSelect() {
   if (Object.keys(myWallets).indexOf(cur) >= 0 || cur === 'personal') sel.value = cur; else sel.value = 'personal';
   currentWalletId = sel.value;
 }
+/* Doble toque en la pestaña activa = "inicio" de esa sección: vuelve a su
+   pantalla principal (Trans. → Diario, Estad. → Mensual, Cuentas → lista,
+   Más → menú principal). Cambiar de pestaña conserva la vista de cada
+   sección; solo tocar la ya activa resetea. */
+function resetSectionHome(tab) {
+  if (tab === 'trans') { transView = 'daily'; calDay = null; }
+  else if (tab === 'stats') { statsMode = 'month'; }
+  else if (tab === 'accounts') { accountsView = 'list'; detailAccId = null; openAccMenuId = null; closeAccEdit(); }
+  else if (tab === 'more') { moreView = 'main'; }
+}
 function showTab(tab) {
-  currentTab = tab;
+  if (tab === currentTab) resetSectionHome(tab);
+  else currentTab = tab;
   ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
-    $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== tab);
+    $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== currentTab);
   });
   document.querySelectorAll('.bottomnav button').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-tab') === tab);
@@ -333,7 +419,6 @@ function render() {
   if (!currentUser) return;
   renderWalletSelect();
   $('monthLabel').textContent = monthLabel(currentMonth);
-  $('statsLabel').textContent = monthLabel(currentMonth);
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-view') === transView);
   });
@@ -402,6 +487,8 @@ function txRowHTML(t) {
 }
 function renderTrans() {
   var el = $('transContent');
+  /* Si el mes cambió desde que se abrió un detalle de día, se cierra. */
+  if (calDay && monthOf(calDay) !== currentMonth) calDay = null;
   var list = monthTxs();
   /* Búsqueda rápida (extra 5): filtra la lista del Diario por descripción,
      categoría, cuenta o nota. Calendario/Mensual/Total ignoran el filtro. */
@@ -418,35 +505,10 @@ function renderTrans() {
     viewList.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
     var days = Object.keys(byDay).sort().reverse();
     if (!days.length) html += '<div class="card muted">' + (q ? 'Sin resultados para esta búsqueda en este mes.' : 'No hay movimientos en este mes. Toca + para agregar uno.') + '</div>';
-    days.forEach(function (day) {
-      var dayTxs = byDay[day];
-      var shown = new Set();
-      html += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
-        var acc = t.accountId ? curAccounts()[t.accountId] : null;
-        if (acc && !accIncluded(acc)) return a; /* respeta "Incluir en el Total" */
-        return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0);
-      }, 0)) + '</span></div>';
-      dayTxs.forEach(function (t) {
-        if (isTransfer(t) && t.transferId) {
-          if (shown.has(t.transferId)) return;
-          shown.add(t.transferId);
-          var pair = dayTxs.find(function (x) { return x.transferId === t.transferId && x._id !== t._id; });
-          if (t.type === 'transfer_out') {
-            var dest = pair ? accountName(pair.accountId) : '¿?';
-            html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
-              '<span class="cat"><b>Transferencia</b><span>' + esc(accountName(t.accountId)) + ' → ' + esc(dest) + '</span></span>' +
-              '<span class="amt">' + fmt(t.amount) + '</span></button>';
-          } else if (!pair) {
-            html += txRowHTML({ ...t, category: 'Transferencia recibida' });
-          }
-          return;
-        }
-        html += txRowHTML(t);
-      });
-    });
+    days.forEach(function (day) { html += dayGroupHTML(day, byDay[day]); });
     el.innerHTML = html;
   } else if (transView === 'calendar') {
-    el.innerHTML = summaryHTML(list) + calendarHTML(list);
+    el.innerHTML = summaryHTML(list) + calendarHTML(list) + (calDay ? dayDetailHTML(list) : '');
   } else if (transView === 'monthly') {
     el.innerHTML = summaryHTML(list) + monthlyHTML(list);
   } else if (transView === 'total') {
@@ -454,6 +516,35 @@ function renderTrans() {
   } else if (transView === 'note') {
     el.innerHTML = noteHTML(list);
   }
+}
+/* Grupo de un día (encabezado con suma + filas), mismo estilo en el Diario
+   y en el detalle de un día del Calendario. Las transferencias se muestran
+   como una sola fila "Cuenta A → Cuenta B". */
+function dayGroupHTML(day, dayTxs) {
+  var shown = new Set();
+  var html = '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return a; /* respeta "Incluir en el Total" */
+    return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0);
+  }, 0)) + '</span></div>';
+  dayTxs.forEach(function (t) {
+    if (isTransfer(t) && t.transferId) {
+      if (shown.has(t.transferId)) return;
+      shown.add(t.transferId);
+      var pair = dayTxs.find(function (x) { return x.transferId === t.transferId && x._id !== t._id; });
+      if (t.type === 'transfer_out') {
+        var dest = pair ? accountName(pair.accountId) : '¿?';
+        html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+          '<span class="cat"><b>Transferencia</b><span>' + esc(accountName(t.accountId)) + ' → ' + esc(dest) + '</span></span>' +
+          '<span class="amt">' + fmt(t.amount) + '</span></button>';
+      } else if (!pair) {
+        html += txRowHTML({ ...t, category: 'Transferencia recibida' });
+      }
+      return;
+    }
+    html += txRowHTML(t);
+  });
+  return html;
 }
 function calendarHTML(list) {
   var p = currentMonth.split('-'), y = +p[0], m = +p[1] - 1;
@@ -475,11 +566,26 @@ function calendarHTML(list) {
     var iso = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
     var d = perDay[iso];
     var cls = iso === todayISO() ? 'day today' : 'day';
-    html += '<div class="' + cls + '"><span class="n">' + day + '</span>' +
+    html += '<button type="button" class="' + cls + '" onclick="openDayDetail(\'' + iso + '\')"><span class="n">' + day + '</span>' +
       (d && d.inc ? '<span class="inc">+' + Math.round(d.inc).toLocaleString('es-MX') + '</span>' : '') +
-      (d && d.exp ? '<span class="exp">−' + Math.round(d.exp).toLocaleString('es-MX') + '</span>' : '') + '</div>';
+      (d && d.exp ? '<span class="exp">−' + Math.round(d.exp).toLocaleString('es-MX') + '</span>' : '') + '</button>';
   }
   return html + '</div></div>';
+}
+/* Detalle de un día del Calendario (ronda dic 2026, punto 3): sus
+   movimientos con el mismo estilo del Diario + botón "+ Agregar gasto"
+   que abre el formulario en modo Gasto con esa fecha ya puesta. También
+   se abre aunque el día no tenga movimientos. */
+function openDayDetail(iso) { calDay = iso; renderTrans(); }
+function closeDayDetail() { calDay = null; renderTrans(); }
+function dayDetailHTML(list) {
+  var dayTxs = list.filter(function (t) { return dateOnly(t.date) === calDay; });
+  var html = '<div class="card daydetail"><div class="daydetail-head"><h3>' + esc(dayLabel(calDay)) + '</h3>' +
+    '<button class="btn small" type="button" onclick="openForm(\'expense\', null, \'' + esc(calDay) + '\')">+ Agregar gasto</button>' +
+    '<button class="backbtn" type="button" aria-label="Cerrar detalle del día" onclick="closeDayDetail()">✕</button></div>';
+  if (!dayTxs.length) html += '<p class="muted">Sin movimientos este día.</p>';
+  else html += dayGroupHTML(calDay, dayTxs);
+  return html + '</div>';
 }
 function monthlyHTML(list) {
   var byCat = {};
@@ -540,7 +646,7 @@ function onSearch(v) { searchQuery = v; renderTrans(); var inp = document.queryS
 var PIE_COLORS = ['#1976d2', '#e64a19', '#43a047', '#fdd835', '#8e24aa', '#00897b', '#fb8c00', '#5e35b1', '#7cb342', '#d81b60', '#00acc1', '#6d4c41'];
 function pieSVG(entries) {
   var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
-  if (!total) return '<p class="muted">Sin datos este mes.</p>';
+  if (!total) return '<p class="muted">Sin datos en este periodo.</p>';
   var cx = 80, cy = 80, r = 70, start = -Math.PI / 2, paths = '';
   entries.forEach(function (e, i) {
     var frac = e.value / total;
@@ -554,8 +660,94 @@ function pieSVG(entries) {
   });
   return '<svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="Gráfico circular">' + paths + '</svg>';
 }
+/* ---------- Estadísticas: selector de periodo (ronda dic 2026, punto 2) ----------
+   Semanal / Mensual / Anual / Según un período. El periodo aplica a los dos
+   pasteles y a la lista por categoría. La comparativa es contra el periodo
+   anterior (semana, mes o año); en "Según un período" se oculta. */
+function weekStartISO(iso) {
+  var p = String(iso).split('-'), d = new Date(+p[0], +p[1] - 1, +p[2]);
+  var dow = (d.getDay() + 6) % 7; /* lunes = 0 */
+  d.setDate(d.getDate() - dow);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function monthStartEnd(ym) {
+  var p = ym.split('-'), y = +p[0], m = +p[1] - 1;
+  var last = new Date(y, m + 1, 0).getDate();
+  return { from: ym + '-01', to: ym + '-' + String(last).padStart(2, '0') };
+}
+function shortDate(iso) {
+  var p = String(iso).split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+}
+function statsRange() {
+  if (statsMode === 'week') {
+    var ws = statsWeekStart || weekStartISO(todayISO());
+    return { from: ws, to: addDaysISO(ws, 6), label: 'Semana ' + shortDate(ws) + ' – ' + shortDate(addDaysISO(ws, 6)), prevFrom: addDaysISO(ws, -7), prevTo: addDaysISO(ws, -1), prevLabel: 'la semana anterior' };
+  }
+  if (statsMode === 'year') {
+    return { from: statsYear + '-01-01', to: statsYear + '-12-31', label: String(statsYear), prevFrom: (statsYear - 1) + '-01-01', prevTo: (statsYear - 1) + '-12-31', prevLabel: 'el año anterior' };
+  }
+  if (statsMode === 'custom') {
+    var me = monthStartEnd(currentMonth);
+    var from = statsCustomFrom || me.from;
+    var to = statsCustomTo || me.to;
+    return { from: from, to: to, label: shortDate(from) + ' – ' + shortDate(to), prevFrom: null, prevTo: null, prevLabel: null };
+  }
+  var cur = monthStartEnd(currentMonth);
+  var pm = monthStartEnd(shiftMonth(currentMonth, -1));
+  return { from: cur.from, to: cur.to, label: monthLabel(currentMonth), prevFrom: pm.from, prevTo: pm.to, prevLabel: monthLabel(shiftMonth(currentMonth, -1)) };
+}
+function txsInRange(from, to) {
+  return Object.entries(curTransactions())
+    .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
+    .filter(function (t) { var d = dateOnly(t.date); return d >= from && d <= to; })
+    .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0); });
+}
+function setStatsMode(mode) {
+  statsMode = mode;
+  if (mode === 'week' && !statsWeekStart) statsWeekStart = weekStartISO(todayISO());
+  if (mode === 'custom' && (!statsCustomFrom || !statsCustomTo)) {
+    var me = monthStartEnd(currentMonth);
+    statsCustomFrom = me.from; statsCustomTo = me.to;
+  }
+  render();
+}
+function statsShift(n) {
+  if (statsMode === 'week') {
+    var ws = statsWeekStart || weekStartISO(todayISO());
+    statsWeekStart = addDaysISO(ws, 7 * n);
+  } else if (statsMode === 'year') {
+    statsYear += n;
+  } else {
+    currentMonth = shiftMonth(currentMonth, n);
+  }
+  render();
+}
+function onStatsCustomChange() {
+  var f = $('statsFrom'), t = $('statsTo');
+  if (f && f.value) statsCustomFrom = f.value;
+  if (t && t.value) statsCustomTo = t.value;
+  render();
+}
 function renderStats() {
-  var list = monthTxs();
+  var r = statsRange();
+  var list = txsInRange(r.from, r.to);
+  var nav = '<div class="statsnav">' +
+    '<button type="button" class="' + (statsMode === 'week' ? 'active' : '') + '" onclick="setStatsMode(\'week\')">Semanal</button>' +
+    '<button type="button" class="' + (statsMode === 'month' ? 'active' : '') + '" onclick="setStatsMode(\'month\')">Mensual</button>' +
+    '<button type="button" class="' + (statsMode === 'year' ? 'active' : '') + '" onclick="setStatsMode(\'year\')">Anual</button>' +
+    '<button type="button" class="' + (statsMode === 'custom' ? 'active' : '') + '" onclick="setStatsMode(\'custom\')">Según un período</button>' +
+    '</div>';
+  if (statsMode === 'custom') {
+    nav += '<div class="card customrange"><div class="field"><label for="statsFrom">Desde</label><input id="statsFrom" type="date" value="' + esc(r.from) + '" onchange="onStatsCustomChange()"></div>' +
+      '<div class="field"><label for="statsTo">Hasta</label><input id="statsTo" type="date" value="' + esc(r.to) + '" onchange="onStatsCustomChange()"></div></div>';
+  } else {
+    nav += '<div class="monthnav"><button type="button" aria-label="Periodo anterior" onclick="statsShift(-1)">&#8249;</button>' +
+      '<span class="label">' + esc(r.label) + '</span>' +
+      '<button type="button" aria-label="Periodo siguiente" onclick="statsShift(1)">&#8250;</button></div>';
+  }
+  $('statsNav').innerHTML = nav;
   function byCat(type) {
     var m = {};
     list.forEach(function (t) {
@@ -574,12 +766,13 @@ function renderStats() {
     });
     return html + '</ul></div></div>';
   }
-  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos') + comparisonHTML();
+  var prevList = r.prevFrom ? txsInRange(r.prevFrom, r.prevTo) : null;
+  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos') +
+    (prevList ? comparisonHTML(sums(list), sums(prevList), r.prevLabel) : '');
 }
-/* Comparativa mes actual vs mes anterior (extra 4). Solo texto/números. */
-function comparisonHTML() {
-  var cur = sums(monthTxs());
-  var prev = sums(monthTxsFor(shiftMonth(currentMonth, -1)));
+/* Comparativa periodo actual vs periodo anterior (extra 4, adaptado a la
+   ronda dic 2026: semanal/mensual/anual; en periodo personalizado no hay). */
+function comparisonHTML(cur, prev, prevLabel) {
   function row(label, c, p, goodWhenUp) {
     var diff = c - p;
     var pct = p !== 0 ? (diff / p * 100) : null;
@@ -591,7 +784,7 @@ function comparisonHTML() {
     return '<div class="cmp-row"><span>' + label + '</span><span>' + fmt(p) + ' → <b>' + fmt(c) + '</b></span>' +
       '<span class="' + cls + '">' + arrow + ' ' + fmt(diff) + ' (' + pctTxt + ')</span></div>';
   }
-  return '<div class="card"><h3>Comparativa con ' + esc(monthLabel(shiftMonth(currentMonth, -1))) + '</h3>' +
+  return '<div class="card"><h3>Comparativa con ' + esc(prevLabel) + '</h3>' +
     row('Ingresos', cur.inc, prev.inc, true) +
     row('Gastos', cur.exp, prev.exp, false) +
     row('Balance', cur.inc - cur.exp, prev.inc - prev.exp, true) +
@@ -632,23 +825,38 @@ function renderAccountsList() {
   if (!types.length) html += '<div class="card muted">Aún no tienes cuentas visibles. Crea una en "Gestionar cuentas" o importa tu Excel.</div>';
   types.forEach(function (t) {
     var list = grouped[t];
-    /* Total del grupo: solo cuentas con "Incluir en el Total". */
+    /* Total del grupo: solo cuentas con "Incluir en el Total". En tarjetas
+       de crédito se muestra como "Saldo a pagar: $ X" (positivo), no como
+       un total negativo (ronda dic 2026, punto 3 nuevo). */
     var groupTotal = list.reduce(function (s, a) { return s + (accIncluded(a) ? (bals[a._id] || 0) : 0); }, 0);
-    html += '<div class="accgroup-head"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
+    var groupTotalHTML;
+    if (t === 'credit') {
+      var groupPay = list.reduce(function (s, a) {
+        if (!accIncluded(a)) return s;
+        var b = bals[a._id] || 0;
+        return s + (b < 0 ? -b : 0);
+      }, 0);
+      groupTotalHTML = '<b class="accgroup-total neg">Saldo a pagar: ' + fmt(groupPay) + '</b>';
+    } else {
+      groupTotalHTML = '<b class="accgroup-total">' + fmt(groupTotal) + '</b>';
+    }
+    html += '<div class="accgroup-head grp-' + t + '"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
       '<span class="accgroup-name">' + esc(accountTypeLabel(t)) + '</span>' +
       '<span class="accgroup-meta">' + list.length + (list.length === 1 ? ' cuenta' : ' cuentas') + '</span>' +
-      '<b class="accgroup-total">' + fmt(groupTotal) + '</b></div><div class="accgroup-rows">';
+      groupTotalHTML + '</div><div class="accgroup-rows grp-' + t + '">';
     list.forEach(function (a) {
       var bal = bals[a._id] || 0;
-      var extra = '';
-      if (t === 'credit') {
-        var aPagar = bal < 0 ? -bal : 0;
-        extra = '<span class="credit">Saldo a pagar: ' + fmt(aPagar) + '</span>';
-      }
+      /* Tarjeta de crédito: UNA sola cifra, "Saldo a pagar: $ X" en rojo
+         (positivo); sin el saldo negativo aparte (ronda dic 2026, punto 3).
+         Las demás cuentas muestran su saldo + "Saldo restante". */
+      var balHTML = t === 'credit'
+        ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
+        : '<div class="bal">' + fmt(bal) + '</div>';
       html += '<div class="accrow" onclick="openAccountDetail(\'' + esc(a._id) + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
-        '<span class="sub">Saldo restante</span>' +
+        '<span class="grouptag">' + accountTypeIcon(t) + ' ' + esc(accountTypeLabel(t)) + '</span>' +
+        (t === 'credit' ? '' : '<span class="sub">Saldo restante</span>') +
         (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
-        '<div class="bal">' + fmt(bal) + extra + '</div>' +
+        balHTML +
         '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + esc(a._id) + '\')">⋯</button>' +
         accMenuHTML(a._id, a) + '</div></div>';
     });
@@ -975,6 +1183,7 @@ async function exportExcel() {
 
 /* ---------- Más (ajustes, respaldo, carteras) ---------- */
 function renderMore() {
+  if (moreView === 'categories') { renderCategories(); return; }
   var html = '';
   html += '<div class="card"><h3>Moneda</h3>' +
     '<div class="field"><label for="currencySel">Moneda de la cartera</label>' +
@@ -983,6 +1192,10 @@ function renderMore() {
     '</select></div>' +
     '<p class="small">En esta versión solo cambia el símbolo y la etiqueta: no convierte los montos.</p>' +
     '<button class="btn secondary" type="button" onclick="saveCurrency()">Guardar moneda</button></div>';
+
+  html += '<div class="card"><h3>Categorías</h3>' +
+    '<p class="muted">Gestiona las categorías y subcategorías de tus ingresos y gastos. Son las que aparecen en el formulario de movimientos.</p>' +
+    '<button class="btn secondary" type="button" onclick="showCategories()">Gestionar categorías</button></div>';
 
   html += '<div class="card"><h3>Cartera conjunta</h3>' +
     '<p class="muted">Comparte una cartera con otra persona. Cada quien sigue viendo también su cartera personal.</p>' +
@@ -1001,13 +1214,139 @@ function renderMore() {
     '<button class="btn ghost" type="button" onclick="toggleTheme()">Cambiar a modo ' + (theme === 'dark' ? 'claro' : 'oscuro') + '</button></div>';
 
   html += '<div class="card"><h3>Ayuda</h3>' +
-    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas y usa la búsqueda de arriba para filtrar la lista. Toca un movimiento para editarlo o eliminarlo. En Total toca una categoría para ponerle límite mensual. En Cuentas toca una cuenta para ver su detalle y su saldo por movimiento; el botón ⋯ abre sus opciones y "Gestionar cuentas" permite crear, editar, ocultar y eliminar cuentas. En Estad. ves el pastel del mes y la comparativa con el mes anterior. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
+    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas y usa la búsqueda de arriba para filtrar la lista. Toca un movimiento para editarlo o eliminarlo. En Total toca una categoría para ponerle límite mensual. En Cuentas toca una cuenta para ver su detalle y su saldo por movimiento; el botón ⋯ abre sus opciones y "Gestionar cuentas" permite crear, editar, ocultar y eliminar cuentas. En Estad. elige el periodo (Semanal, Mensual, Anual o Según un período) y ves los pasteles con la comparativa con el periodo anterior. En el Calendario toca un día para ver sus movimientos y agregar un gasto ese día. En Más → Categorías gestionas tus categorías y subcategorías. Tocar la pestaña que ya está activa te regresa al inicio de esa sección. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
 
   html += '<div class="card"><button class="btn danger" type="button" onclick="logout()">Cerrar sesión</button></div>';
   $('moreContent').innerHTML = html;
   var bf = $('backupFile');
   if (bf) bf.addEventListener('change', importBackup);
 }
+/* ---------- Gestión de categorías (ronda dic 2026, punto 1) ---------- */
+function showCategories() { moreView = 'categories'; editingCatNameId = null; ensureCategoriesSeeded(); render(); }
+function showMoreMain() { moreView = 'main'; editingCatNameId = null; render(); }
+function setCatKindView(kind) { catKindView = kind; render(); }
+function toggleCatCollapse(id) { collapsedCats[id] = !collapsedCats[id]; render(); }
+function catPath(id) { return 'users/' + currentUser.uid + '/categories/' + id; }
+function jsStr(s) { return String(s == null ? '' : s).replace(/'/g, "\\'"); }
+function renderCategories() {
+  ensureCategoriesSeeded();
+  var list = sortedCategories(catKindView);
+  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showMoreMain()">← Volver</button><h2>Categorías</h2></div>';
+  html += '<p class="small">Las categorías son tuyas: se usan en el formulario tanto en tu cartera como en una conjunta. La primera vez se llenan con las categorías de tus movimientos; después se gestionan aquí.</p>';
+  html += '<div class="subnav">' +
+    '<button type="button" class="' + (catKindView === 'expense' ? 'active' : '') + '" onclick="setCatKindView(\'expense\')">Gastos</button>' +
+    '<button type="button" class="' + (catKindView === 'income' ? 'active' : '') + '" onclick="setCatKindView(\'income\')">Ingresos</button>' +
+    '</div>';
+  if (!list.length) html += '<div class="card muted">Aún no hay categorías de ' + (catKindView === 'expense' ? 'gasto' : 'ingreso') + '. Agrega una abajo.</div>';
+  list.forEach(function (c, idx) {
+    var n = countCategoryTxs(c.name, c.kind);
+    var collapsed = !!collapsedCats[c._id];
+    var subs = c.subcategories || [];
+    html += '<div class="card catcard"><div class="cathead">' +
+      '<button class="collapsebtn" type="button" aria-label="' + (collapsed ? 'Mostrar' : 'Ocultar') + ' subcategorías" onclick="toggleCatCollapse(\'' + esc(c._id) + '\')">' + (collapsed ? '▸' : '▾') + '</button>';
+    if (editingCatNameId === c._id) {
+      html += '<input id="catNameEdit" type="text" value="' + esc(c.name) + '">' +
+        '<button class="btn small" type="button" onclick="saveCatName(\'' + esc(c._id) + '\')">Guardar</button>' +
+        '<button class="btn small ghost" type="button" onclick="cancelCatNameEdit()">Cancelar</button>';
+    } else {
+      html += '<b class="catname">' + esc(c.name) + '</b>' +
+        '<span class="small">' + subs.length + (subs.length === 1 ? ' subcategoría' : ' subcategorías') +
+        (n > 0 ? ' · ' + n + (n === 1 ? ' movimiento' : ' movimientos') : '') + '</span>' +
+        '<span class="catbtns">' +
+        '<button type="button" aria-label="Subir" ' + (idx === 0 ? 'disabled' : '') + ' onclick="moveCategory(\'' + esc(c._id) + '\', -1)">↑</button>' +
+        '<button type="button" aria-label="Bajar" ' + (idx === list.length - 1 ? 'disabled' : '') + ' onclick="moveCategory(\'' + esc(c._id) + '\', 1)">↓</button>' +
+        '<button type="button" aria-label="Editar nombre" onclick="editCatName(\'' + esc(c._id) + '\')">✎</button>' +
+        '<button type="button" class="danger-item" aria-label="Eliminar categoría" onclick="deleteCategory(\'' + esc(c._id) + '\')">🗑</button>' +
+        '</span>';
+    }
+    html += '</div>';
+    if (!collapsed) {
+      html += '<div class="subchips">';
+      subs.forEach(function (s) {
+        html += '<span class="subchip">' + esc(s) + '<button type="button" aria-label="Quitar subcategoría" onclick="removeSubcategory(\'' + esc(c._id) + '\', \'' + jsStr(s) + '\')">×</button></span>';
+      });
+      html += '</div><div class="subadd"><input id="subInput-' + esc(c._id) + '" type="text" placeholder="Nueva subcategoría">' +
+        '<button class="btn small secondary" type="button" onclick="addSubcategory(\'' + esc(c._id) + '\')">Agregar</button></div>';
+    }
+    html += '</div>';
+  });
+  html += '<div class="card"><h3>Agregar categoría</h3>' +
+    '<div class="field"><label for="newCatName">Nombre</label><input id="newCatName" type="text" placeholder="Ej. Comida"></div>' +
+    '<div class="field"><label for="newCatKind">Tipo</label><select id="newCatKind">' +
+    '<option value="expense"' + (catKindView === 'expense' ? ' selected' : '') + '>Gasto</option>' +
+    '<option value="income"' + (catKindView === 'income' ? ' selected' : '') + '>Ingreso</option></select></div>' +
+    '<div class="field"><label for="newCatSubs">Subcategorías (opcional, separadas por coma)</label><input id="newCatSubs" type="text" placeholder="Ej. Súper, Restaurante"></div>' +
+    '<button class="btn" type="button" onclick="addCategory()">Agregar categoría</button></div>';
+  $('moreContent').innerHTML = html;
+}
+function addCategory() {
+  var name = ($('newCatName').value || '').trim();
+  var kind = $('newCatKind').value;
+  if (!name) { alert('Escribe el nombre de la categoría.'); return; }
+  if (name === 'Modificar saldo') { alert('"Modificar saldo" es una categoría del sistema y no se puede gestionar.'); return; }
+  if (categoryByName(name, kind)) { alert('Ya existe una categoría de ' + (kind === 'expense' ? 'gasto' : 'ingreso') + ' con ese nombre.'); return; }
+  var subs = ($('newCatSubs').value || '').split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s; });
+  subs = subs.filter(function (s, i) { return subs.indexOf(s) === i; });
+  var order = sortedCategories(kind).reduce(function (m, c) { return Math.max(m, c.order || 0); }, -1) + 1;
+  fbDb.set(fbDb.ref(db, catPath(uid())), { name: name, kind: kind, subcategories: subs, order: order })
+    .catch(function (e) { alert('No se pudo agregar la categoría: ' + (e.message || e)); });
+}
+function editCatName(id) { editingCatNameId = id; render(); }
+function cancelCatNameEdit() { editingCatNameId = null; render(); }
+function saveCatName(id) {
+  var c = categories[id];
+  if (!c) return;
+  var name = ($('catNameEdit').value || '').trim();
+  if (!name) { alert('Escribe el nombre de la categoría.'); return; }
+  if (name === 'Modificar saldo') { alert('"Modificar saldo" es una categoría del sistema y no se puede gestionar.'); return; }
+  var other = categoryByName(name, c.kind);
+  if (other && other._id !== id) { alert('Ya existe una categoría de ' + (c.kind === 'expense' ? 'gasto' : 'ingreso') + ' con ese nombre.'); return; }
+  editingCatNameId = null;
+  fbDb.update(fbDb.ref(db, catPath(id)), { name: name })
+    .catch(function (e) { alert('No se pudo guardar el nombre: ' + (e.message || e)); });
+}
+function deleteCategory(id) {
+  var c = categories[id];
+  if (!c) return;
+  var n = countCategoryTxs(c.name, c.kind);
+  if (n > 0) { alert('No se puede eliminar "' + c.name + '" porque tiene ' + n + ' movimiento' + (n === 1 ? '' : 's') + '. Elimina primero sus movimientos.'); return; }
+  if (!confirm('¿Eliminar la categoría "' + c.name + '"?')) return;
+  fbDb.remove(fbDb.ref(db, catPath(id)))
+    .catch(function (e) { alert('No se pudo eliminar la categoría: ' + (e.message || e)); });
+}
+function moveCategory(id, dir) {
+  var c = categories[id];
+  if (!c) return;
+  var list = sortedCategories(c.kind);
+  var idx = list.findIndex(function (x) { return x._id === id; });
+  var other = list[idx + dir];
+  if (idx < 0 || !other) return;
+  var updates = {};
+  updates[catPath(id) + '/order'] = other.order || 0;
+  updates[catPath(other._id) + '/order'] = c.order || 0;
+  fbDb.update(fbDb.ref(db), updates)
+    .catch(function (e) { alert('No se pudo reordenar: ' + (e.message || e)); });
+}
+function addSubcategory(id) {
+  var c = categories[id];
+  if (!c) return;
+  var input = $('subInput-' + id);
+  var sub = (input && input.value || '').trim();
+  if (!sub) { alert('Escribe la subcategoría.'); return; }
+  var subs = (c.subcategories || []).slice();
+  if (subs.indexOf(sub) >= 0) { alert('Esa subcategoría ya existe en "' + c.name + '".'); return; }
+  subs.push(sub);
+  fbDb.update(fbDb.ref(db, catPath(id)), { subcategories: subs })
+    .catch(function (e) { alert('No se pudo agregar la subcategoría: ' + (e.message || e)); });
+}
+function removeSubcategory(id, sub) {
+  var c = categories[id];
+  if (!c) return;
+  var subs = (c.subcategories || []).filter(function (s) { return s !== sub; });
+  fbDb.update(fbDb.ref(db, catPath(id)), { subcategories: subs })
+    .catch(function (e) { alert('No se pudo quitar la subcategoría: ' + (e.message || e)); });
+}
+
 function saveCurrency() {
   var c = $('currencySel').value;
   fbDb.update(fbDb.ref(db, 'users/' + currentUser.uid + '/profile'), { currency: c })
@@ -1089,6 +1428,10 @@ var DEFAULT_CATS = {
   expense: ['Comida', 'Transporte', 'Casa', 'Gim', 'Ropa', 'Entretenimiento', 'Salud', 'Servicios', 'Otro gasto']
 };
 function categoriesFor(kind) {
+  /* Primero las gestionadas; si aún no hay (antes de la siembra o si el
+     usuario las borró todas), derivar de los movimientos como antes. */
+  var managed = managedCategoryNames(kind);
+  if (managed.length) return managed;
   var set = {};
   DEFAULT_CATS[kind].forEach(function (c) { set[c] = true; });
   Object.values(curTransactions()).forEach(function (t) {
@@ -1097,7 +1440,7 @@ function categoriesFor(kind) {
   });
   return Object.keys(set).sort();
 }
-function openForm(kind, editId) {
+function openForm(kind, editId, dateISO) {
   formKind = kind || 'expense';
   formEditId = editId || null;
   formEditTransferId = null;
@@ -1109,8 +1452,8 @@ function openForm(kind, editId) {
   $('fPhotoPreview').removeAttribute('src');
   $('btnDeleteTx').classList.add('hidden');
   $('formTitle').textContent = editId ? 'Editar movimiento' : 'Nuevo movimiento';
-  $('fDate').value = todayISO();
-  $('fSubcategory').value = ''; $('fAmount').value = ''; $('fNote').value = '';
+  $('fDate').value = dateISO || todayISO();
+  $('fSubcategory').value = ''; $('fSubNew').value = ''; $('fAmount').value = ''; $('fNote').value = '';
   $('fTag').value = ''; $('fDescription').value = ''; $('fFee').value = '';
   $('fRepeat').value = 'none';
   $('fNewCategory').value = ''; $('fNewCategory').classList.add('hidden');
@@ -1156,6 +1499,7 @@ function setFormKind(kind) {
   $('fToField').classList.toggle('hidden', !isTr);
   $('fFeeField').classList.toggle('hidden', !isTr);
   refreshCategorySelect();
+  refreshSubcategoryField(true);
   renderAccountGrid();
   refreshTransferSelects();
 }
@@ -1216,6 +1560,43 @@ function refreshTransferSelects() {
 }
 function onCategoryChange() {
   $('fNewCategory').classList.toggle('hidden', $('fCategory').value !== '__new__');
+  refreshSubcategoryField(false);
+}
+/* Subcategoría (ronda dic 2026, punto 1): si la categoría gestionada tiene
+   subcategorías, selector con ellas + "Escribir otra…" (texto libre); si no
+   tiene, campo de texto libre. Una subcategoría escrita en el formulario NO
+   se agrega a la lista gestionada: solo se guarda en el movimiento. */
+function refreshSubcategoryField(keepValue) {
+  var sel = $('fSubSelect'), free = $('fSubcategory'), other = $('fSubNew');
+  var managed = formKind === 'transfer' ? null : categoryByName(chosenCategory(), formKind);
+  var subs = managed ? (managed.subcategories || []) : [];
+  if (subs.length) {
+    var prev = keepValue ? (sel.value || free.value || '') : '';
+    sel.classList.remove('hidden'); free.classList.add('hidden');
+    sel.innerHTML = '<option value="">Sin subcategoría</option>' +
+      subs.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('') +
+      '<option value="__other__">Escribir otra…</option>';
+    if (prev && subs.indexOf(prev) >= 0) { sel.value = prev; other.value = ''; other.classList.add('hidden'); }
+    else if (prev) { sel.value = '__other__'; other.value = prev; other.classList.remove('hidden'); }
+    else { sel.value = ''; other.value = ''; other.classList.add('hidden'); }
+  } else {
+    sel.classList.add('hidden'); other.classList.add('hidden');
+    free.classList.remove('hidden');
+    if (!keepValue) free.value = '';
+  }
+}
+function onSubSelectChange() {
+  var other = $('fSubNew');
+  if ($('fSubSelect').value === '__other__') { other.classList.remove('hidden'); other.focus(); }
+  else { other.value = ''; other.classList.add('hidden'); }
+}
+function chosenSubcategory() {
+  var sel = $('fSubSelect');
+  if (!sel.classList.contains('hidden')) {
+    if (sel.value === '__other__') return ($('fSubNew').value || '').trim();
+    return sel.value || '';
+  }
+  return ($('fSubcategory').value || '').trim();
 }
 function onPhotoChange(ev) {
   var file = ev.target.files && ev.target.files[0];
@@ -1265,7 +1646,7 @@ async function saveForm(keepOpen) {
   var common = {
     date: date,
     category: chosenCategory(),
-    subcategory: ($('fSubcategory').value || '').trim(),
+    subcategory: chosenSubcategory(),
     note: ($('fNote').value || '').trim(),
     amount: Math.round(amount * 100) / 100,
     tag: ($('fTag').value || '').trim(),
@@ -1549,8 +1930,6 @@ function wireUp() {
   $('walletSelect').addEventListener('change', function (e) { currentWalletId = e.target.value; accountsView = 'list'; detailAccId = null; openAccMenuId = null; render(); });
   $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
   $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
-  $('statsPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
-  $('statsNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.addEventListener('click', function () { transView = b.getAttribute('data-view'); render(); });
   });
@@ -1562,6 +1941,7 @@ function wireUp() {
   $('ftExpense').addEventListener('click', function () { setFormKind('expense'); });
   $('ftTransfer').addEventListener('click', function () { setFormKind('transfer'); });
   $('fCategory').addEventListener('change', onCategoryChange);
+  $('fSubSelect').addEventListener('change', onSubSelectChange);
   $('fPhoto').addEventListener('change', onPhotoChange);
   $('btnSave').addEventListener('click', function () { saveForm(false); });
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });

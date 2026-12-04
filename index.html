@@ -57,11 +57,7 @@
     </section>
 
     <section id="tabStats" class="hidden">
-      <div class="monthnav">
-        <button id="statsPrev" type="button" aria-label="Mes anterior">&#8249;</button>
-        <span id="statsLabel" class="label"></span>
-        <button id="statsNext" type="button" aria-label="Mes siguiente">&#8250;</button>
-      </div>
+      <div id="statsNav"></div>
       <div id="statsContent"></div>
     </section>
 
@@ -77,9 +73,9 @@
   <button id="fabBtn" class="fab" type="button" aria-label="Agregar movimiento">+</button>
 
   <nav class="bottomnav">
-    <button type="button" data-tab="trans" class="active"><span class="ic">&#9776;</span>Trans.</button>
+    <button type="button" data-tab="trans"><span class="ic">&#9776;</span>Trans.</button>
     <button type="button" data-tab="stats"><span class="ic">&#9679;</span>Estad.</button>
-    <button type="button" data-tab="accounts"><span class="ic">&#9783;</span>Cuentas</button>
+    <button type="button" data-tab="accounts" class="active"><span class="ic">&#9783;</span>Cuentas</button>
     <button type="button" data-tab="more"><span class="ic">&#8226;&#8226;&#8226;</span>Más</button>
   </nav>
 </div>
@@ -117,9 +113,11 @@
       <select id="fCategory"></select>
       <input id="fNewCategory" type="text" placeholder="Escribe una categoría nueva" class="hidden" style="margin-top:6px">
     </div>
-    <div class="field">
+    <div class="field" id="fSubField">
       <label for="fSubcategory">Subcategoría</label>
+      <select id="fSubSelect" class="hidden"></select>
       <input id="fSubcategory" type="text" placeholder="Opcional">
+      <input id="fSubNew" type="text" placeholder="Escribe la subcategoría" class="hidden" style="margin-top:6px">
     </div>
     <div class="field">
       <label for="fAmount">Importe</label>

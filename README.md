@@ -118,6 +118,105 @@ Saldos que debe reproducir la importación (verificados contra el Excel real):
 | Cetes Bonos | 112.99 |
 | Nu | 0.00 |
 
+## Ronda de mejoras v4 (3 dic 2026, sin subir a GitHub aún)
+
+Sin cambios incompatibles al modelo de datos. Nuevo nodo
+`users/{uid}/categories/{id}` = `{name, kind: 'expense'|'income',
+subcategories: [nombres], order: número}` — categorías del USUARIO (no por
+cartera). Las reglas de RTDB ya permiten todo bajo `users/{uid}`, así que no
+hace falta cambiar `database.rules.json`. Caché del service worker: v4.
+
+1. **Gestión de categorías** (Más → Categorías): dos pestañas (Gastos /
+   Ingresos); cada categoría muestra nombre, nº de subcategorías y nº de
+   movimientos; permite agregar (nombre + tipo + subcategorías opcionales
+   separadas por coma), editar nombre en línea, agregar/quitar
+   subcategorías (chips con ×), eliminar y reordenar con flechas ↑ ↓ (sin
+   drag), y colapsar/expandir sus subcategorías (▾/▸). Eliminar se bloquea
+   si la categoría tiene movimientos (avisa cuántos, igual que las
+   cuentas). 'Modificar saldo' nunca aparece como categoría gestionable.
+   **Siembra inicial (una sola vez)**: la primera vez que se abre la
+   pantalla (o al primer uso del selector del formulario), si el nodo
+   `categories` está vacío, se derivan las categorías y subcategorías de
+   los movimientos que el usuario YA tiene en su cartera personal, en
+   orden de primera aparición por fecha (excluidas transferencias y
+   'Modificar saldo'); después se gestionan explícitamente y ya no se
+   vuelve a sembrar. El formulario usa estas listas: Categoría = selector
+   con las categorías gestionadas del tipo que corresponda (en
+   transferencia no hay categoría); Subcategoría = selector con las
+   subcategorías de la categoría elegida + opción "Escribir otra…"; si la
+   categoría no tiene subcategorías, campo de texto libre. Una
+   subcategoría escrita en el formulario NO se agrega a la lista
+   gestionada: solo se guarda en el movimiento como texto. Si el usuario
+   borró todas sus categorías, el formulario vuelve al comportamiento
+   anterior (categorías por defecto + derivadas de movimientos).
+2. **Más estadísticas** (selector de periodo): Semanal / Mensual / Anual /
+   Según un período (dos campos de fecha). El periodo aplica a los dos
+   pasteles y a la lista por categoría. Navegación con flechas ‹ › por
+   semanas (lunes a domingo), meses o años; en periodo personalizado se
+   usan las dos fechas. La comparativa es contra el periodo anterior
+   (semana, mes o año anterior); en "Según un período" se oculta.
+3. **Tocar una fecha en el Calendario**: abre el detalle de ese día (sus
+   movimientos con el mismo estilo del Diario, transferencias como una
+   sola fila) con un botón visible "+ Agregar gasto" que abre el
+   formulario en modo Gasto con esa fecha ya puesta (se puede cambiar a
+   Ingreso en las pestañas). Si el día no tiene movimientos, abre el
+   detalle vacío con el mismo botón. El detalle se cierra con ✕ o al
+   cambiar de mes.
+4. **Cuentas al inicio**: al abrir la app la pestaña activa inicial es
+   Cuentas (el orden de las pestañas no cambia).
+5. **Doble toque en la pestaña = inicio de la sección**: tocar la pestaña
+   ya activa regresa a su pantalla principal (Trans. → Diario, Estad. →
+   Mensual, Cuentas → lista principal, Más → menú principal). Cambiar de
+   pestaña conserva la vista de cada sección.
+6. **Grupos de cuentas más visibles (corrección de Victor: sin sticky)**:
+   cada grupo tiene su propio color distintivo bien marcado (Efectivo
+   verde, Banco azul, Tarjeta de crédito rojo, Ahorro verde azulado,
+   Inversión morado, Préstamos naranja, Pago electrónico cian, Otra
+   café): encabezado con fondo tintado y borde grueso en el color del
+   grupo, nombre del grupo en su color, zona de tarjetas con fondo
+   tintado propio, y cada tarjeta con borde izquierdo grueso en el color
+   del grupo. Además cada tarjeta lleva una etiqueta visible con el icono
+   y el nombre del grupo (p. ej. "💳 Tarjeta de crédito"), así se sabe a
+   qué grupo pertenece sin subir a buscar el encabezado. NO se
+   implementaron encabezados fijos/sticky: Victor aclaró que lo que le
+   faltaba era visual, no de scroll.
+7. **"Saldo a pagar" sin duplicar**: en tarjetas de crédito la tarjeta
+   muestra UNA sola cifra, "Saldo a pagar: $ X" en rojo (valor positivo),
+   sin el saldo negativo grande aparte. El total del grupo "Tarjeta de
+   crédito" también muestra "Saldo a pagar: $ X" (positivo) en vez del
+   total negativo. En las demás cuentas todo queda igual (saldo +
+   "Saldo restante"). La nota de aproximación se queda como está. (La
+   vista "Gestionar cuentas" y el detalle de cuenta siguen mostrando el
+   saldo crudo con signo; solo la lista principal y su total cambiaron.)
+
+### Verificación de esta ronda
+
+- `node --check app.js` y `node --check sw.js`: OK.
+- Render con jsdom (`/tmp/cg-test3`, reinstalado): la pantalla principal
+  carga sin errores JS no capturados (el aviso de Firebase es limitación
+  de jsdom: no ejecuta el `import()` dinámico ni carga
+  `firebase-config.js`, así que muestra "Falta configurar Firebase").
+  70 comprobaciones, todas PASS: pestaña inicial Cuentas activa; siembra
+  de categorías (3 categorías, orden de primera aparición, excluye
+  transferencias y 'Modificar saldo'); rangos semanal/mensual/anual/
+  personalizado y su comparativa (presente en los tres primeros, oculta
+  en personalizado); reset de cada sección con doble toque; detalle de
+  día con "+ Agregar gasto"; tarjetas de crédito con "Saldo a pagar"
+  único y positivo (sin saldo negativo) y total de grupo igual;
+  etiquetas y clases de color por grupo; pantalla de Categorías.
+- Prueba del formulario con jsdom (15 comprobaciones, todas PASS):
+  selector de categoría con las gestionadas por tipo; subcategoría como
+  selector cuando la categoría tiene subs, texto libre cuando no, y
+  "Escribir otra…" para una nueva (sin agregarla a la lista gestionada);
+  al editar, una categoría vieja no gestionada se añade como opción y su
+  subcategoría se preserva en texto libre; transferencia sin categoría.
+- `styles.css`: llaves y paréntesis balanceados (194/194, 163/163).
+- Pendiente de probar en vivo (con datos reales en Firebase): la siembra
+  inicial al abrir Categorías por primera vez, el orden de las categorías
+  sembradas con sus 57 categorías reales, y que la actualización v4
+  llegue a los dispositivos que ya abrieron la app (banner "Actualizar
+  ahora").
+
 ## Ronda de mejoras (3 dic 2026, sin subir a GitHub aún)
 
 Sin cambios incompatibles al modelo de datos. Campos nuevos de cuenta
