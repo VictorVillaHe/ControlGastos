@@ -78,6 +78,9 @@ var statsCustomFrom = '', statsCustomTo = '';
 var moreView = 'main'; /* main | categories */
 var catKindView = 'expense'; /* expense | income */
 var collapsedCats = {}; /* id de categoría -> true (subcategorías colapsadas) */
+/* Ronda dic 2026 (v5): grupos de cuentas colapsados en Cuentas (tipo -> true).
+   Solo vive en memoria, no se persiste. */
+var collapsedGroups = {};
 var editingCatNameId = null;
 /* Ronda dic 2026: vista de cuentas (list | manage | detail) y detalle por cuenta. */
 var accountsView = 'list';
@@ -399,14 +402,14 @@ function renderWalletSelect() {
    Más → menú principal). Cambiar de pestaña conserva la vista de cada
    sección; solo tocar la ya activa resetea. */
 function resetSectionHome(tab) {
-  if (tab === 'trans') { transView = 'daily'; calDay = null; }
+  if (tab === 'trans') { transView = 'daily'; calDay = null; hideDaySheet(); }
   else if (tab === 'stats') { statsMode = 'month'; }
   else if (tab === 'accounts') { accountsView = 'list'; detailAccId = null; openAccMenuId = null; closeAccEdit(); }
   else if (tab === 'more') { moreView = 'main'; }
 }
 function showTab(tab) {
   if (tab === currentTab) resetSectionHome(tab);
-  else currentTab = tab;
+  else { currentTab = tab; if (calDay) closeDayDetail(); }
   ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
     $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== currentTab);
   });
@@ -487,8 +490,8 @@ function txRowHTML(t) {
 }
 function renderTrans() {
   var el = $('transContent');
-  /* Si el mes cambió desde que se abrió un detalle de día, se cierra. */
-  if (calDay && monthOf(calDay) !== currentMonth) calDay = null;
+  /* Si el mes cambió desde que se abrió un detalle de día, se cierra el sheet. */
+  if (calDay && monthOf(calDay) !== currentMonth) { calDay = null; hideDaySheet(); }
   var list = monthTxs();
   /* Búsqueda rápida (extra 5): filtra la lista del Diario por descripción,
      categoría, cuenta o nota. Calendario/Mensual/Total ignoran el filtro. */
@@ -508,7 +511,7 @@ function renderTrans() {
     days.forEach(function (day) { html += dayGroupHTML(day, byDay[day]); });
     el.innerHTML = html;
   } else if (transView === 'calendar') {
-    el.innerHTML = summaryHTML(list) + calendarHTML(list) + (calDay ? dayDetailHTML(list) : '');
+    el.innerHTML = summaryHTML(list) + calendarHTML(list);
   } else if (transView === 'monthly') {
     el.innerHTML = summaryHTML(list) + monthlyHTML(list);
   } else if (transView === 'total') {
@@ -516,6 +519,9 @@ function renderTrans() {
   } else if (transView === 'note') {
     el.innerHTML = noteHTML(list);
   }
+  /* Si el sheet del día está abierto, su contenido se refresca con los datos
+     actuales (por ejemplo tras guardar un movimiento desde el sheet). */
+  if (calDay) renderDaySheet();
 }
 /* Grupo de un día (encabezado con suma + filas), mismo estilo en el Diario
    y en el detalle de un día del Calendario. Las transferencias se muestran
@@ -565,27 +571,64 @@ function calendarHTML(list) {
   for (var day = 1; day <= daysIn; day++) {
     var iso = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
     var d = perDay[iso];
-    var cls = iso === todayISO() ? 'day today' : 'day';
+    /* Hoy: borde naranja. Día tocado/seleccionado: relleno azul (clase
+       'selected'); si el seleccionado ES hoy se ven ambos marcadores. */
+    var cls = 'day' + (iso === todayISO() ? ' today' : '') + (iso === calDay ? ' selected' : '');
     html += '<button type="button" class="' + cls + '" onclick="openDayDetail(\'' + iso + '\')"><span class="n">' + day + '</span>' +
       (d && d.inc ? '<span class="inc">+' + Math.round(d.inc).toLocaleString('es-MX') + '</span>' : '') +
       (d && d.exp ? '<span class="exp">−' + Math.round(d.exp).toLocaleString('es-MX') + '</span>' : '') + '</button>';
   }
   return html + '</div></div>';
 }
-/* Detalle de un día del Calendario (ronda dic 2026, punto 3): sus
-   movimientos con el mismo estilo del Diario + botón "+ Agregar gasto"
-   que abre el formulario en modo Gasto con esa fecha ya puesta. También
-   se abre aunque el día no tenga movimientos. */
-function openDayDetail(iso) { calDay = iso; renderTrans(); }
-function closeDayDetail() { calDay = null; renderTrans(); }
-function dayDetailHTML(list) {
-  var dayTxs = list.filter(function (t) { return dateOnly(t.date) === calDay; });
-  var html = '<div class="card daydetail"><div class="daydetail-head"><h3>' + esc(dayLabel(calDay)) + '</h3>' +
-    '<button class="btn small" type="button" onclick="openForm(\'expense\', null, \'' + esc(calDay) + '\')">+ Agregar gasto</button>' +
-    '<button class="backbtn" type="button" aria-label="Cerrar detalle del día" onclick="closeDayDetail()">✕</button></div>';
-  if (!dayTxs.length) html += '<p class="muted">Sin movimientos este día.</p>';
-  else html += dayGroupHTML(calDay, dayTxs);
-  return html + '</div>';
+/* Detalle de un día del Calendario como bottom sheet (ronda dic 2026 v5):
+   se abre aunque el día no tenga movimientos. Las flechas ‹ › cruzan meses
+   (actualizan currentMonth y el calendario de detrás). Se cierra con ✕,
+   con "Cerrar" o tocando el fondo oscurecido. */
+function openDayDetail(iso) {
+  calDay = iso;
+  renderTrans(); /* marca el día como 'selected' en el calendario y rellena el sheet */
+  $('daySheet').classList.remove('hidden');
+}
+function closeDayDetail() {
+  calDay = null;
+  hideDaySheet();
+  if (currentTab === 'trans') renderTrans(); /* quita la marca 'selected' */
+}
+function hideDaySheet() { $('daySheet').classList.add('hidden'); }
+function shiftDayDetail(n) {
+  if (!calDay) return;
+  calDay = addDaysISO(calDay, n);
+  if (monthOf(calDay) !== currentMonth) currentMonth = monthOf(calDay);
+  renderTrans(); /* mueve la marca 'selected' y refresca el sheet */
+}
+function dayTxs(iso) {
+  return Object.entries(curTransactions())
+    .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
+    .filter(function (t) { return dateOnly(t.date) === iso; })
+    .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0); });
+}
+function renderDaySheet() {
+  if (!calDay) return;
+  var txs = dayTxs(calDay);
+  var s = sums(txs);
+  var p = calDay.split('-');
+  var d = new Date(+p[0], +p[1] - 1, +p[2]);
+  var weekday = d.toLocaleDateString('es-MX', { weekday: 'long' });
+  weekday = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+  var full = d.toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  full = full.charAt(0).toUpperCase() + full.slice(1);
+  var html = '<div class="daysheet-head">' +
+    '<button class="sheet-nav" type="button" aria-label="Día anterior" onclick="shiftDayDetail(-1)">‹</button>' +
+    '<div class="daysheet-title"><span class="daynum">' + (+p[2]) + '</span>' +
+    '<span class="daysheet-date"><b>' + esc(weekday) + '</b><span>' + esc(full) + '</span>' +
+    '<span class="daysheet-sums"><span class="pos">+' + fmt(s.inc) + '</span> · <span class="neg">−' + fmt(s.exp) + '</span></span></span></div>' +
+    '<button class="sheet-nav" type="button" aria-label="Día siguiente" onclick="shiftDayDetail(1)">›</button>' +
+    '<button class="backbtn" type="button" aria-label="Cerrar detalle del día" onclick="closeDayDetail()">✕</button></div>' +
+    '<button class="btn" type="button" onclick="openForm(\'expense\', null, \'' + esc(calDay) + '\')">+ Agregar gasto</button>';
+  if (!txs.length) html += '<p class="muted">Sin movimientos este día.</p>';
+  else html += dayGroupHTML(calDay, txs);
+  html += '<button class="btn ghost" type="button" onclick="closeDayDetail()">Cerrar</button>';
+  $('daySheetContent').innerHTML = html;
 }
 function monthlyHTML(list) {
   var byCat = {};
@@ -807,6 +850,37 @@ function accMenuHTML(id, a) {
     '<button type="button" class="danger-item" onclick="event.stopPropagation(); deleteAccount(\'' + esc(id) + '\')">Eliminar</button>' +
     '</div>';
 }
+function toggleAccGroup(t) { collapsedGroups[t] = !collapsedGroups[t]; renderAccounts(); }
+/* Último movimiento de una cuenta (ronda dic 2026 v5): el más reciente por
+   fecha; si hay varios el mismo día, desempata por orden de creación. */
+function lastTxForAccount(id) {
+  var best = null;
+  Object.entries(curTransactions()).forEach(function (kv) {
+    var t = kv[1];
+    if (t.accountId !== id) return;
+    if (!best) { best = { ...t, _id: kv[0] }; return; }
+    var bd = String(best.date || ''), td = String(t.date || '');
+    if (td > bd || (td === bd && (t.createdAt || 0) > (best.createdAt || 0))) best = { ...t, _id: kv[0] };
+  });
+  return best;
+}
+function lastTxLineHTML(a) {
+  var t = lastTxForAccount(a._id);
+  if (!t) return '<span class="sub lasttx">Sin movimientos</span>';
+  var label;
+  if (isTransfer(t)) {
+    /* Texto "Origen → Destino", mismo formato que el Diario. */
+    var cp = transferCounterpart(t);
+    var from = t.type === 'transfer_out' ? a.name : (cp ? accountName(cp.accountId) : '¿?');
+    var to = t.type === 'transfer_out' ? (cp ? accountName(cp.accountId) : '¿?') : a.name;
+    label = esc(from) + ' → ' + esc(to);
+  } else {
+    label = esc(t.category || 'General') + (t.description ? ' · ' + esc(t.description) : '');
+  }
+  var isIn = t.type === 'income' || t.type === 'transfer_in';
+  return '<span class="sub lasttx">' + esc(shortDate(t.date)) + ' · ' + label +
+    ' <b class="' + (isIn ? 'pos' : 'neg') + '">' + (isIn ? '+' : '−') + fmt(t.amount) + '</b></span>';
+}
 function renderAccountsList() {
   var bals = balances();
   var accs = curAccounts();
@@ -840,21 +914,21 @@ function renderAccountsList() {
     } else {
       groupTotalHTML = '<b class="accgroup-total">' + fmt(groupTotal) + '</b>';
     }
-    html += '<div class="accgroup-head grp-' + t + '"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
+    html += '<div class="accgroup-head" onclick="toggleAccGroup(\'' + esc(t) + '\')"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
       '<span class="accgroup-name">' + esc(accountTypeLabel(t)) + '</span>' +
       '<span class="accgroup-meta">' + list.length + (list.length === 1 ? ' cuenta' : ' cuentas') + '</span>' +
-      groupTotalHTML + '</div><div class="accgroup-rows grp-' + t + '">';
+      groupTotalHTML + '<span class="collapse-chev">' + (collapsedGroups[t] ? '▸' : '▾') + '</span></div>' +
+      '<div class="accgroup-rows' + (collapsedGroups[t] ? ' collapsed' : '') + '">';
     list.forEach(function (a) {
       var bal = bals[a._id] || 0;
       /* Tarjeta de crédito: UNA sola cifra, "Saldo a pagar: $ X" en rojo
          (positivo); sin el saldo negativo aparte (ronda dic 2026, punto 3).
-         Las demás cuentas muestran su saldo + "Saldo restante". */
+         Todas las cuentas muestran además su último movimiento. */
       var balHTML = t === 'credit'
         ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
         : '<div class="bal">' + fmt(bal) + '</div>';
       html += '<div class="accrow" onclick="openAccountDetail(\'' + esc(a._id) + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
-        '<span class="grouptag">' + accountTypeIcon(t) + ' ' + esc(accountTypeLabel(t)) + '</span>' +
-        (t === 'credit' ? '' : '<span class="sub">Saldo restante</span>') +
+        lastTxLineHTML(a) +
         (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
         balHTML +
         '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + esc(a._id) + '\')">⋯</button>' +
@@ -1936,7 +2010,11 @@ function wireUp() {
   document.querySelectorAll('.bottomnav button').forEach(function (b) {
     b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); });
   });
-  $('fabBtn').addEventListener('click', function () { openForm('expense'); });
+  /* FAB: si el sheet del día está abierto, el formulario usa la fecha de ese
+     día; si no, el comportamiento actual (gasto, fecha de hoy). */
+  $('fabBtn').addEventListener('click', function () { openForm('expense', null, calDay || undefined); });
+  /* Cerrar el sheet del día tocando el fondo oscurecido. */
+  $('daySheet').addEventListener('click', function (e) { if (e.target === $('daySheet')) closeDayDetail(); });
   $('ftIncome').addEventListener('click', function () { setFormKind('income'); });
   $('ftExpense').addEventListener('click', function () { setFormKind('expense'); });
   $('ftTransfer').addEventListener('click', function () { setFormKind('transfer'); });

@@ -73,9 +73,9 @@
   <button id="fabBtn" class="fab" type="button" aria-label="Agregar movimiento">+</button>
 
   <nav class="bottomnav">
+    <button type="button" data-tab="accounts" class="active"><span class="ic">&#9783;</span>Cuentas</button>
     <button type="button" data-tab="trans"><span class="ic">&#9776;</span>Trans.</button>
     <button type="button" data-tab="stats"><span class="ic">&#9679;</span>Estad.</button>
-    <button type="button" data-tab="accounts" class="active"><span class="ic">&#9783;</span>Cuentas</button>
     <button type="button" data-tab="more"><span class="ic">&#8226;&#8226;&#8226;</span>Más</button>
   </nav>
 </div>
@@ -227,6 +227,13 @@
       <button id="btnCancelImport" class="btn ghost" type="button">Cancelar</button>
     </div>
     <p id="importMsg" class="loginmsg"></p>
+  </div>
+</div>
+
+<!-- ============ DETALLE DE DÍA (bottom sheet) ============ -->
+<div id="daySheet" class="sheet-back hidden">
+  <div class="sheet">
+    <div id="daySheetContent"></div>
   </div>
 </div>
 

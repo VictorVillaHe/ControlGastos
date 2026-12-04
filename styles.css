@@ -265,39 +265,22 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 .acchead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .acchead h2 { margin: 0; flex: 1; font-size: 20px; }
 .acchead-btns { display: flex; gap: 6px; }
-/* Color propio por grupo (ronda dic 2026): el encabezado y la zona de sus
-   tarjetas llevan el color del grupo bien marcado, no solo un borde fino.
-   Las variables --grp/--grp-bg las pone la clase grp-<tipo> en el
-   encabezado y en el contenedor de filas; las tarjetas las heredan. */
-.grp-cash { --grp: #689f38; --grp-bg: rgba(104,159,56,.14); }
-.grp-bank { --grp: #1976d2; --grp-bg: rgba(25,118,210,.13); }
-.grp-credit { --grp: #d32f2f; --grp-bg: rgba(211,47,47,.12); }
-.grp-savings { --grp: #00897b; --grp-bg: rgba(0,137,123,.13); }
-.grp-investment { --grp: #8e24aa; --grp-bg: rgba(142,36,170,.12); }
-.grp-loan { --grp: #ef6c00; --grp-bg: rgba(239,108,0,.13); }
-.grp-emoney { --grp: #0097a7; --grp-bg: rgba(0,151,167,.13); }
-.grp-other { --grp: #6d4c41; --grp-bg: rgba(109,76,65,.13); }
+/* Encabezado de grupo neutro (ronda dic 2026 v5): a Victor no le gustó el
+   tintado fuerte por grupo, así que las tarjetas son neutras y solo el
+   borde izquierdo del encabezado lleva el acento único de la app. Los
+   grupos se distinguen por el encabezado (icono + nombre + total + nº de
+   cuentas), la separación entre secciones y el colapso al tocarlo. */
 .accgroup-head {
   display: flex; align-items: center; gap: 10px;
-  background: var(--grp-bg, var(--card)); border: 1px solid var(--border); border-left: 6px solid var(--grp, var(--accent));
-  border-radius: 10px; padding: 12px; margin: 16px 0 8px;
+  background: var(--card); border: 1px solid var(--border); border-left: 4px solid var(--accent);
+  border-radius: 10px; padding: 12px; margin: 18px 0 8px; cursor: pointer;
 }
-.accgroup-head .accgroup-name { color: var(--grp, inherit); }
 .accgroup-ic { font-size: 24px; }
 .accgroup-name { font-size: 17px; font-weight: 700; flex: 1; }
 .accgroup-meta { font-size: 12px; color: var(--muted); }
 .accgroup-total { font-size: 16px; white-space: nowrap; }
-/* Zona de cada grupo con su fondo tintado: separación visual fuerte entre
-   grupos, y cada tarjeta con el borde izquierdo en el color de su grupo. */
-.accgroup-rows { display: block; background: var(--grp-bg, transparent); border-radius: 12px; padding: 8px; margin-bottom: 4px; }
-.accgroup-rows .accrow { border-left: 5px solid var(--grp, var(--border)); }
-/* Etiqueta del grupo en cada tarjeta: icono + nombre, con el color del grupo. */
-.grouptag {
-  display: inline-block; font-size: 11px; font-weight: 700;
-  color: var(--grp, var(--muted)); background: var(--grp-bg, transparent);
-  border: 1px solid var(--grp, var(--border)); border-radius: 20px;
-  padding: 2px 8px; margin: 4px 0 2px;
-}
+/* Separación generosa entre grupos + divisor visible. */
+.accgroup-rows { display: block; margin-bottom: 22px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
 
 /* 4. Menú ⋯ por cuenta */
 .accrow { cursor: pointer; position: relative; }
@@ -385,11 +368,6 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 .customrange { display: flex; gap: 10px; }
 .customrange .field { flex: 1; margin-bottom: 0; }
 
-/* 3. Detalle de un día del Calendario */
-.daydetail-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-.daydetail-head h3 { margin: 0; flex: 1; font-size: 16px; }
-.daydetail-head .btn.small { margin-bottom: 0; }
-
 /* 1. Pantalla de Categorías */
 .catcard { padding: 12px; }
 .cathead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -406,3 +384,51 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 .subadd { display: flex; gap: 8px; margin-top: 10px; }
 .subadd input { flex: 1; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); }
 .subadd .btn { margin-bottom: 0; width: auto; }
+
+/* ===== Ronda dic 2026 (v5) ===== */
+
+/* 2. Grupos de cuentas colapsables (tarjetas neutras, sin tintados).
+   Tocar el encabezado del grupo lo contrae/expande; el estado vive en
+   memoria (collapsedGroups en app.js), no se persiste. */
+.collapse-chev { font-size: 18px; color: var(--muted); }
+.accgroup-rows.collapsed { display: none; }
+
+/* 4. Línea de último movimiento en cada tarjeta de cuenta. */
+.lasttx { display: block; margin-top: 2px; }
+.lasttx b { font-weight: 700; }
+
+/* 5. Detalle de un día del Calendario como bottom sheet. */
+.sheet-back {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60;
+  display: flex; align-items: flex-end; justify-content: center;
+}
+.sheet {
+  background: var(--bg); color: var(--text);
+  width: 100%; max-width: 560px; max-height: 85vh; overflow-y: auto;
+  border-radius: 16px 16px 0 0; padding: 16px 14px 24px;
+}
+.daysheet-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.sheet-nav {
+  background: var(--card); border: 1px solid var(--border); color: var(--text);
+  border-radius: 8px; font-size: 22px; line-height: 1; padding: 8px 12px; flex-shrink: 0;
+}
+.daysheet-title { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.daysheet-title .daynum { font-size: 34px; font-weight: 700; line-height: 1; color: var(--accent); }
+.daysheet-date { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.daysheet-date > b { font-size: 15px; }
+.daysheet-date > span { font-size: 12px; color: var(--muted); }
+.daysheet-sums { font-size: 13px; }
+.daysheet-sums .pos { color: var(--income); font-weight: 700; }
+.daysheet-sums .neg { color: var(--expense); font-weight: 700; }
+
+/* Día seleccionado en el Calendario (ronda dic 2026 v5, detalle de Victor):
+   relleno azul sólido, claramente distinto del borde naranja de "hoy".
+   Si el día seleccionado ES hoy se ven ambos: relleno azul + borde naranja.
+   Los importes del día en azul/rojo pasan a blanco sobre el relleno. */
+.cal .day.selected { background: var(--income); border-color: var(--income); color: #fff; }
+.cal .day.selected .inc, .cal .day.selected .exp { color: #fff; }
+.cal .day.today.selected { border-color: var(--accent); }
+@media (min-width: 900px) {
+  .sheet { max-width: 640px; border-radius: 16px; }
+  .sheet-back { align-items: center; }
+}
