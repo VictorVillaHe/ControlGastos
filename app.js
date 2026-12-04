@@ -175,6 +175,7 @@ function logout() {
 }
 
 async function initFirebase() {
+  if (fbReady) return;
   if (configMissing()) {
     $('configWarn').classList.remove('hidden');
     $('loginMsg').textContent = 'Falta configurar Firebase: pega tu configuración en firebase-config.js';
@@ -185,7 +186,8 @@ async function initFirebase() {
     var b = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
     var c = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js');
     fbDb = c; fbAuth = b;
-    var app = a.initializeApp(window.FIREBASE_CONFIG);
+    var app;
+    try { app = a.initializeApp(window.FIREBASE_CONFIG); } catch (e2) { app = a.getApp(); }
     auth = b.getAuth(app);
     db = c.getDatabase(app);
     fbReady = true;
@@ -195,26 +197,48 @@ async function initFirebase() {
       if (!u) { currentUser = null; setLoggedIn(false); return; }
       currentUser = u;
       $('userChip').textContent = u.email || '';
-      ensureUser().then(function () { attachListeners(); setLoggedIn(true); }).catch(function (e) {
-        $('loginMsg').textContent = 'No se pudo cargar tu cuenta: ' + (e.message || e.code || e);
-        setLoggedIn(false);
+      metaPut('lastUid', u.uid);
+      metaPut('lastEmail', u.email || '');
+      /* v14: primero lo local (pinta de inmediato, con o sin internet) y
+         después Firebase. Sin internet no hay ensureUser ni listeners: al
+         volver la conexión, onReconnect los pone. */
+      loadLocalState().then(function () {
+        setLoggedIn(true);
+        if (!recurringDone) { recurringDone = true; generateRecurring(); }
+        if (!navigator.onLine) return;
+        return ensureUser().then(function () {
+          attachListeners();
+          flushOutbox();
+        }).catch(function (e) {
+          if (!navigator.onLine) { updateSyncUI(); return; }
+          $('loginMsg').textContent = 'No se pudo cargar tu cuenta: ' + (e.message || e.code || e);
+          setLoggedIn(false);
+        });
       });
     });
     setTimeout(function () {
-      if (!authDone) { $('loginMsg').textContent = 'Firebase está tardando en responder. Revisa tu conexión y recarga la página.'; setLoggedIn(false); }
+      if (!authDone) {
+        enterOfflineMode().then(function (ok) {
+          if (!ok) { $('loginMsg').textContent = 'Firebase está tardando en responder. Revisa tu conexión y recarga la página.'; setLoggedIn(false); }
+        });
+      }
     }, 12000);
     try { await b.getRedirectResult(auth); } catch (e) {
       console.warn('Resultado de redirección:', e);
       if (!currentUser) { $('loginMsg').textContent = 'Error al volver de Google: ' + (e.message || e.code || e); setLoggedIn(false); }
     }
   } catch (e) {
-    $('loginMsg').textContent = 'No se pudo iniciar Firebase: ' + (e.message || e);
-    setLoggedIn(false);
+    /* Sin red (o sin SDK en caché): entrar con la última sesión y lo local. */
+    enterOfflineMode().then(function (ok) {
+      if (!ok) { $('loginMsg').textContent = 'No se pudo iniciar Firebase: ' + (e.message || e); setLoggedIn(false); }
+    });
   }
 }
 
-/* Al primer login: perfil + índice usersByEmail (para invitaciones por correo). */
+/* Al primer login: perfil + índice usersByEmail (para invitaciones por correo).
+   Solo corre con internet; sin internet se omite (el perfil ya está en local). */
 async function ensureUser() {
+  if (!navigator.onLine || !fbReady) return;
   var u = currentUser;
   var snap = await fbDb.get(fbDb.ref(db, 'users/' + u.uid + '/profile'));
   if (!snap.exists()) {
@@ -225,6 +249,488 @@ async function ensureUser() {
     var key = u.email.toLowerCase().replace(/\./g, ',');
     await fbDb.set(fbDb.ref(db, 'usersByEmail/' + key), u.uid);
   }
+}
+
+/* ---------- v14: modo offline-first (IndexedDB + cola de sincronización) ----------
+   La pantalla se pinta desde IndexedDB (fuente de verdad local); Firebase
+   sigue siendo la fuente remota. Cada escritura se aplica primero en memoria
+   y en IndexedDB, se encola en 'outbox' y se envía a Firebase cuando hay
+   internet, en orden. Al volver la conexión la cola se vacía sola.
+   Regla de conflicto (simple): gana el cambio más reciente por updatedAt, a
+   nivel de registro. Los borrados dejan lápidas (tombstones) para que un
+   snapshot remoto no resucite un registro borrado en local. Un registro
+   local que falta en el snapshot remoto se considera borrado remoto solo si
+   su updatedAt no es posterior a la última sincronización completa. */
+var IDB_NAME = 'controlgastos', IDB_VERSION = 1;
+var idb = null, idbReady = false, idbOpenPromise = null;
+var outboxCount = 0, syncing = false, flushing = false, lastSyncAt = 0;
+var localLoaded = false, memOutbox = [];
+var tombstones = {}; /* 'colección|id' -> fecha de borrado (ms) */
+function idbReq(req) {
+  return new Promise(function (res, rej) {
+    req.onsuccess = function () { res(req.result); };
+    req.onerror = function () { rej(req.error || new Error('Error IndexedDB')); };
+  });
+}
+function openLocalDB() {
+  if (idbOpenPromise) return idbOpenPromise;
+  idbOpenPromise = new Promise(function (resolve) {
+    if (!('indexedDB' in window)) { console.warn('Sin IndexedDB: el modo offline no está disponible.'); resolve(null); return; }
+    var rq = window.indexedDB.open(IDB_NAME, IDB_VERSION);
+    rq.onupgradeneeded = function () {
+      var d = rq.result;
+      if (!d.objectStoreNames.contains('collections')) d.createObjectStore('collections', { keyPath: 'key' });
+      if (!d.objectStoreNames.contains('outbox')) d.createObjectStore('outbox', { autoIncrement: true });
+      if (!d.objectStoreNames.contains('meta')) d.createObjectStore('meta', { keyPath: 'key' });
+    };
+    rq.onsuccess = function () { idb = rq.result; idbReady = true; resolve(idb); };
+    rq.onerror = function () { console.warn('No se pudo abrir IndexedDB:', rq.error); resolve(null); };
+  });
+  return idbOpenPromise;
+}
+function idbGet(store, key) {
+  return openLocalDB().then(function (d) { if (!d) return undefined; return idbReq(d.transaction(store, 'readonly').objectStore(store).get(key)); });
+}
+function idbPut(store, value) {
+  return openLocalDB().then(function (d) { if (!d) return undefined; return idbReq(d.transaction(store, 'readwrite').objectStore(store).put(value)); });
+}
+function idbDelete(store, key) {
+  return openLocalDB().then(function (d) { if (!d) return undefined; return idbReq(d.transaction(store, 'readwrite').objectStore(store).delete(key)); });
+}
+function idbAll(store) {
+  return openLocalDB().then(function (d) { if (!d) return []; return idbReq(d.transaction(store, 'readonly').objectStore(store).getAll()); });
+}
+function idbAllKeys(store) {
+  return openLocalDB().then(function (d) { if (!d) return []; return idbReq(d.transaction(store, 'readonly').objectStore(store).getAllKeys()); });
+}
+function metaGet(key) { return idbGet('meta', key).then(function (r) { return r ? r.value : undefined; }); }
+function metaPut(key, value) { return idbPut('meta', { key: key, value: value }).catch(function (e) { console.warn('No se pudo guardar meta:', key, e); }); }
+function tombKey(coll, id) { return coll + '|' + id; }
+function addTombstone(coll, id) {
+  tombstones[tombKey(coll, id)] = Date.now();
+  metaPut('tombstones', tombstones);
+}
+function recordUpdatedAt(rec) {
+  if (!rec || typeof rec !== 'object') return 0;
+  return rec.updatedAt || rec.createdAt || 0;
+}
+/* Quita las marcas internas (_id) antes de persistir: las vistas las ponen
+   sobre los objetos en memoria y no deben guardarse ni subirse. */
+function cleanForStore(obj) {
+  var c = JSON.parse(JSON.stringify(obj || {}));
+  var strip = function (map) {
+    if (!map) return;
+    Object.values(map).forEach(function (r) { if (r && typeof r === 'object') delete r._id; });
+  };
+  if (c.accounts || c.transactions) { strip(c.accounts); strip(c.transactions); }
+  else strip(c);
+  return c;
+}
+function stateForColl(collKey) {
+  if (!currentUser) return undefined;
+  var base = 'users/' + currentUser.uid + '/';
+  if (collKey === base + 'profile') return profile;
+  if (collKey === base + 'accounts') return accounts;
+  if (collKey === base + 'transactions') return transactions;
+  if (collKey === base + 'budgets') return budgets;
+  if (collKey === base + 'categories') return categories;
+  if (collKey === base + 'recurring') return recurring;
+  if (collKey === base + 'myWallets') return myWallets;
+  if (collKey.indexOf('wallets/') === 0) return walletData[collKey.slice(8)];
+  return undefined;
+}
+function setStateForColl(collKey, obj) {
+  if (!currentUser) return;
+  var base = 'users/' + currentUser.uid + '/';
+  if (collKey === base + 'profile') profile = { name: '', email: '', currency: 'MXN', createdAt: 0, ...(obj || {}) };
+  else if (collKey === base + 'accounts') accounts = obj || {};
+  else if (collKey === base + 'transactions') transactions = obj || {};
+  else if (collKey === base + 'budgets') budgets = obj || {};
+  else if (collKey === base + 'categories') categories = obj || {};
+  else if (collKey === base + 'recurring') recurring = obj || {};
+  else if (collKey === base + 'myWallets') myWallets = obj || {};
+  else if (collKey.indexOf('wallets/') === 0) walletData[collKey.slice(8)] = obj || { name: '', accounts: {}, transactions: {} };
+}
+function persistColl(collKey) {
+  if (!currentUser) return Promise.resolve();
+  var obj = stateForColl(collKey);
+  if (obj === undefined) return Promise.resolve();
+  return idbPut('collections', { key: collKey, data: cleanForStore(obj) })
+    .catch(function (e) { console.warn('No se pudo guardar en local:', collKey, e); });
+}
+function persistAffected(affected) {
+  var jobs = [];
+  affected.forEach(function (k) { jobs.push(persistColl(k)); });
+  return Promise.all(jobs).catch(function (e) { console.warn('No se pudo persistir en local:', e); });
+}
+/* Carga el estado local (colecciones + lápidas + cola) y lo pone en memoria.
+   Se llama al entrar, antes de pintar y antes de conectar a Firebase. */
+async function loadLocalState() {
+  if (!currentUser) return;
+  try {
+    await openLocalDB();
+    var rows = await idbAll('collections');
+    rows.forEach(function (r) {
+      if (!r || !r.key) return;
+      if (r.key.indexOf('users/' + currentUser.uid + '/') === 0 || r.key.indexOf('wallets/') === 0) setStateForColl(r.key, r.data);
+    });
+    tombstones = (await metaGet('tombstones')) || {};
+    lastSyncAt = (await metaGet('lastSyncAt')) || 0;
+    outboxCount = (await idbAllKeys('outbox')).length + memOutbox.length;
+    Object.keys(myWallets).forEach(function (wid) {
+      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {} };
+    });
+    /* Carteras guardadas de otra sesión que ya no son mías: fuera. */
+    Object.keys(walletData).forEach(function (wid) {
+      if (!myWallets[wid]) delete walletData[wid];
+    });
+    dataLoaded.accounts = true; dataLoaded.transactions = true; dataLoaded.categories = true;
+  } catch (e) { console.warn('No se pudo cargar el estado local:', e); }
+  localLoaded = true;
+  updateSyncUI();
+}
+/* ---------- Rutas: qué colección toca cada escritura ---------- */
+function splitPath(path) { return String(path).split('/').filter(function (s) { return s !== ''; }); }
+function collKeyForPath(p) {
+  if (!currentUser) return null;
+  if (p[0] === 'users' && p[1] === currentUser.uid) {
+    if (p[2] === 'profile') return { collKey: 'users/' + p[1] + '/profile', kind: 'profile', id: null, field: p[3] || null };
+    if (p[2] === 'myWallets') return { collKey: 'users/' + p[1] + '/myWallets', kind: 'map', id: p[3] || null, field: null };
+    if (p[2]) return { collKey: 'users/' + p[1] + '/' + p[2], kind: 'map', sub: p[2], id: p[3] || null, field: p[4] || null };
+    return null;
+  }
+  if (p[0] === 'wallets' && p[1]) {
+    if (p.length === 2) return { collKey: 'wallets/' + p[1], kind: 'wallet', id: null, field: null };
+    if (p[2] === 'members') return { collKey: 'wallets/' + p[1], kind: 'walletMembers', id: p[3] || null, field: null };
+    return { collKey: 'wallets/' + p[1], kind: 'walletMap', sub: p[2], id: p[3] || null, field: p[4] || null };
+  }
+  return null; /* usersByEmail y demás: solo remoto, sin copia local */
+}
+/* Aplica una escritura al estado en memoria (y marca las colecciones
+   afectadas para persistir). op: 'set' | 'update' | 'remove'. Con replace
+   en true, un registro se sustituye entero; en false se fusionan campos
+   (es el caso de dbUpdate de un solo path con campos parciales). */
+function applyLocalChange(path, op, value, affected, replace) {
+  var p = splitPath(path);
+  var info = collKeyForPath(p);
+  if (!info) return;
+  var now = Date.now();
+  if (info.kind === 'profile') {
+    if (info.field) {
+      if (op === 'remove') delete profile[info.field];
+      else profile[info.field] = value;
+    } else if (op === 'set') {
+      profile = { name: '', email: '', currency: 'MXN', createdAt: 0, ...(value || {}) };
+    } else {
+      Object.assign(profile, value || {});
+    }
+    profile.updatedAt = now;
+    affected.add(info.collKey);
+    return;
+  }
+  if (info.kind === 'wallet') {
+    if (op === 'remove') { delete walletData[p[1]]; }
+    else {
+      var prev = walletData[p[1]] || {};
+      walletData[p[1]] = { name: '', accounts: {}, transactions: {}, ...prev, ...(value || {}) };
+      if (op === 'set' && value && value.accounts === undefined) walletData[p[1]].accounts = prev.accounts || {};
+      if (op === 'set' && value && value.transactions === undefined) walletData[p[1]].transactions = prev.transactions || {};
+    }
+    affected.add(info.collKey);
+    return;
+  }
+  if (info.kind === 'walletMembers') {
+    var w = walletData[p[1]] = walletData[p[1]] || { name: '', accounts: {}, transactions: {} };
+    w.members = w.members || {};
+    if (op === 'remove') delete w.members[info.id];
+    else w.members[info.id] = value;
+    affected.add(info.collKey);
+    return;
+  }
+  var map, recColl;
+  if (info.kind === 'walletMap') {
+    var w2 = walletData[p[1]] = walletData[p[1]] || { name: '', accounts: {}, transactions: {} };
+    map = w2[info.sub] = w2[info.sub] || {};
+    recColl = info.collKey + '/' + info.sub;
+  } else {
+    map = stateForColl(info.collKey);
+    if (!map) return;
+    recColl = info.collKey;
+  }
+  if (!info.id) {
+    if (op === 'remove') { Object.keys(map).forEach(function (k) { delete map[k]; }); }
+    else if (value && typeof value === 'object') {
+      Object.keys(map).forEach(function (k) { delete map[k]; });
+      Object.keys(value).forEach(function (k) {
+        var rec = value[k];
+        map[k] = (rec && typeof rec === 'object') ? { ...rec } : rec;
+        if (map[k] && typeof map[k] === 'object' && !map[k].updatedAt) map[k].updatedAt = now;
+      });
+    }
+    affected.add(info.collKey);
+    return;
+  }
+  if (op === 'remove') {
+    if (map[info.id] !== undefined) { delete map[info.id]; addTombstone(recColl, info.id); }
+    affected.add(info.collKey);
+    return;
+  }
+  if (info.field) {
+    var rec = map[info.id] = map[info.id] || {};
+    rec[info.field] = value;
+    if (typeof rec === 'object') rec.updatedAt = now;
+  } else if (op === 'set' || replace || !map[info.id]) {
+    map[info.id] = (value && typeof value === 'object') ? { ...value } : value;
+    if (map[info.id] && typeof map[info.id] === 'object') map[info.id].updatedAt = now;
+  } else {
+    Object.assign(map[info.id], value || {});
+    if (map[info.id] && typeof map[info.id] === 'object') map[info.id].updatedAt = now;
+  }
+  affected.add(info.collKey);
+}
+/* Añade el sello updatedAt a los valores que se van a subir, para que el
+   otro dispositivo pueda aplicar la misma regla de conflicto. En los
+   update() de varias rutas, cada ruta de registro lleva su sello y cada
+   ruta de campo (p. ej. .../nextDate) añade un updatedAt hermano. */
+function augmentWire(updates, now) {
+  var out = {};
+  Object.keys(updates).forEach(function (p) {
+    var v = updates[p];
+    var info = collKeyForPath(splitPath(p));
+    out[p] = v;
+    if (!info || v === null || v === undefined) return;
+    if (info.id && !info.field) {
+      if (v && typeof v === 'object') out[p] = { ...v, updatedAt: now };
+    } else if (info.field) {
+      out[p.split('/').slice(0, -1).join('/') + '/updatedAt'] = now;
+    } else if (info.kind === 'profile') {
+      out['users/' + currentUser.uid + '/profile/updatedAt'] = now;
+    }
+  });
+  return out;
+}
+/* ---------- Escrituras: dbSet / dbUpdate / dbRemove ----------
+   Sustituyen a fbDb.set/update/remove en toda la app. Aplican el cambio en
+   local, repintan, lo encolan y tratan de subir la cola. Nunca rechazan por
+   falta de internet: sin conexión el cambio queda en la cola. */
+function enqueueOp(entry) {
+  return idbPut('outbox', entry).then(function () {
+    outboxCount++;
+    updateSyncUI();
+  }).catch(function (e) {
+    console.warn('No se pudo encolar (se guarda solo en memoria):', e);
+    memOutbox.push(entry);
+    outboxCount++;
+    updateSyncUI();
+  });
+}
+function dbSet(path, value) {
+  var now = Date.now();
+  var affected = new Set();
+  var wire = value;
+  var info = collKeyForPath(splitPath(path));
+  if (info && info.id && !info.field && value && typeof value === 'object') wire = { ...value, updatedAt: now };
+  else if (info && !info.id && info.kind === 'map' && value && typeof value === 'object') {
+    wire = {};
+    Object.keys(value).forEach(function (k) {
+      wire[k] = (value[k] && typeof value[k] === 'object') ? { ...value[k], updatedAt: value[k].updatedAt || now } : value[k];
+    });
+  } else if (info && info.kind === 'profile' && value && typeof value === 'object') wire = { ...value, updatedAt: now };
+  applyLocalChange(path, 'set', wire, affected, true);
+  render();
+  return persistAffected(affected)
+    .then(function () { return enqueueOp({ op: 'set', path: path, value: wire, ts: now }); })
+    .then(function () { flushOutbox(); });
+}
+function dbUpdate(pathOrUpdates, value) {
+  var now = Date.now();
+  var affected = new Set();
+  var entry;
+  if (typeof pathOrUpdates === 'string') {
+    var path = pathOrUpdates;
+    var info = collKeyForPath(splitPath(path));
+    var wire = value;
+    if (info && info.id && !info.field && value && typeof value === 'object') wire = { ...value, updatedAt: now };
+    else if (info && info.kind === 'profile' && value && typeof value === 'object') wire = { ...value, updatedAt: now };
+    else if (info && info.field) {
+      /* Actualización de un solo campo: se sube como update() de varias
+         rutas para poder sellar también el updatedAt del registro. */
+      var ups = {};
+      ups[path] = value;
+      ups[path.split('/').slice(0, -1).join('/') + '/updatedAt'] = now;
+      applyLocalChange(path, 'update', value, affected, false);
+      render();
+      return persistAffected(affected)
+        .then(function () { return enqueueOp({ op: 'update', updates: ups, ts: now }); })
+        .then(function () { flushOutbox(); });
+    }
+    applyLocalChange(path, 'update', wire, affected, false);
+    entry = { op: 'update', path: path, value: wire, ts: now };
+  } else {
+    var updates = augmentWire(pathOrUpdates, now);
+    Object.keys(pathOrUpdates).forEach(function (p) {
+      var v = pathOrUpdates[p];
+      applyLocalChange(p, v === null ? 'remove' : 'update', v, affected, true);
+    });
+    entry = { op: 'update', updates: updates, ts: now };
+  }
+  render();
+  return persistAffected(affected)
+    .then(function () { return enqueueOp(entry); })
+    .then(function () { flushOutbox(); });
+}
+function dbRemove(path) {
+  var affected = new Set();
+  applyLocalChange(path, 'remove', null, affected, true);
+  render();
+  return persistAffected(affected)
+    .then(function () { return enqueueOp({ op: 'remove', path: path, ts: Date.now() }); })
+    .then(function () { flushOutbox(); });
+}
+function sendOp(entry) {
+  if (!fbDb || !db) return Promise.reject(new Error('Firebase no listo'));
+  if (entry.op === 'set') return fbDb.set(fbDb.ref(db, entry.path), entry.value);
+  if (entry.op === 'remove') return fbDb.remove(fbDb.ref(db, entry.path));
+  if (entry.op === 'update') {
+    if (entry.updates) return fbDb.update(fbDb.ref(db), entry.updates);
+    return fbDb.update(fbDb.ref(db, entry.path), entry.value);
+  }
+  return Promise.resolve();
+}
+/* Vacía la cola en orden. Si un envío falla, se para ahí y el resto queda
+   encolado para el siguiente intento (al volver la conexión o al abrir). */
+function flushOutbox() {
+  if (flushing || !fbReady || !db || !navigator.onLine) return Promise.resolve();
+  flushing = true; syncing = true; updateSyncUI();
+  var chain = idbAllKeys('outbox').then(function (keys) {
+    keys.sort(function (a, b) { return a - b; });
+    var seq = Promise.resolve();
+    keys.forEach(function (key) {
+      seq = seq.then(function () {
+        return idbGet('outbox', key).then(function (entry) {
+          if (!entry) return;
+          return sendOp(entry).then(function () {
+            return idbDelete('outbox', key).then(function () {
+              outboxCount = Math.max(0, outboxCount - 1);
+              updateSyncUI();
+            });
+          });
+        });
+      });
+    });
+    return seq;
+  }).then(function () {
+    var seq = Promise.resolve();
+    memOutbox.slice().forEach(function (entry) {
+      seq = seq.then(function () {
+        return sendOp(entry).then(function () {
+          var i = memOutbox.indexOf(entry);
+          if (i >= 0) memOutbox.splice(i, 1);
+          outboxCount = Math.max(0, outboxCount - 1);
+          updateSyncUI();
+        });
+      });
+    });
+    return seq;
+  });
+  return chain.then(function () {
+    flushing = false; syncing = false;
+    lastSyncAt = Date.now();
+    metaPut('lastSyncAt', lastSyncAt);
+    updateSyncUI();
+  }).catch(function (e) {
+    flushing = false; syncing = false;
+    console.warn('La cola quedó pendiente (se reintenta sola):', e && (e.message || e));
+    updateSyncUI();
+  });
+}
+/* ---------- Fusión con los snapshots remotos ---------- */
+function mergeCollection(recColl, localMap, remoteMap) {
+  var out = {};
+  var remote = remoteMap || {};
+  var local = localMap || {};
+  Object.keys(remote).forEach(function (id) {
+    var r = remote[id];
+    if (r === null || typeof r !== 'object') { out[id] = r; return; } /* valores simples (myWallets): unión */
+    var tomb = tombstones[tombKey(recColl, id)] || 0;
+    if (tomb && tomb >= recordUpdatedAt(r)) return; /* borrado local más reciente: no resucita */
+    var l = local[id];
+    if (l !== undefined && typeof l === 'object' && recordUpdatedAt(l) > recordUpdatedAt(r)) { out[id] = l; return; }
+    out[id] = r;
+  });
+  Object.keys(local).forEach(function (id) {
+    if (remote[id] !== undefined) return;
+    var l = local[id];
+    if (l === null || typeof l !== 'object') { out[id] = l; return; } /* unión */
+    if (recordUpdatedAt(l) > lastSyncAt) { out[id] = l; return; } /* aún no sincronizado: se conserva */
+    /* Falta en remoto y no es más reciente que la última sincronización:
+       se considera borrado remoto y se quita localmente. */
+  });
+  return out;
+}
+function mergeProfile(remote) {
+  var base = { name: '', email: '', currency: 'MXN', createdAt: 0 };
+  var lAt = recordUpdatedAt(profile);
+  var rAt = recordUpdatedAt(remote);
+  if (rAt >= lAt) return { ...base, ...remote };
+  return { ...base, ...profile };
+}
+function mergeWallet(wid, remote) {
+  var local = walletData[wid] || { name: '', accounts: {}, transactions: {} };
+  var merged = {
+    name: remote.name || local.name || 'Cartera conjunta',
+    ownerUid: remote.ownerUid || local.ownerUid,
+    members: { ...(local.members || {}), ...(remote.members || {}) },
+    accounts: mergeCollection('wallets/' + wid + '/accounts', local.accounts, remote.accounts),
+    transactions: mergeCollection('wallets/' + wid + '/transactions', local.transactions, remote.transactions)
+  };
+  if (remote.createdAt) merged.createdAt = remote.createdAt;
+  else if (local.createdAt) merged.createdAt = local.createdAt;
+  return merged;
+}
+/* ---------- Indicador de sincronización ---------- */
+function updateSyncUI() {
+  var el = $('syncPill');
+  if (!el) return;
+  var n = outboxCount;
+  if (syncing) {
+    el.textContent = 'Sincronizando…';
+    el.className = 'syncpill syncing';
+  } else if (!navigator.onLine) {
+    el.textContent = n > 0 ? 'Sin conexión · ' + n + (n === 1 ? ' pendiente' : ' pendientes') : 'Sin conexión';
+    el.className = 'syncpill pending';
+  } else if (n > 0) {
+    el.textContent = n + (n === 1 ? ' cambio pendiente' : ' cambios pendientes');
+    el.className = 'syncpill pending';
+  } else {
+    el.textContent = 'Sincronizado';
+    el.className = 'syncpill';
+  }
+}
+function onReconnect() {
+  if (!currentUser) return;
+  updateSyncUI();
+  if (!fbReady) { initFirebase(); return; }
+  if (!listenersOn) attachListeners();
+  flushOutbox();
+}
+/* Sin internet y sin SDK cargado (o con la autenticación atascada), entrar
+   con la última sesión conocida y los datos locales. El login nuevo sin
+   internet no es posible: Firebase Auth necesita red la primera vez. */
+async function enterOfflineMode() {
+  try {
+    await openLocalDB();
+    var lastUid = await metaGet('lastUid');
+    if (!lastUid) return false;
+    var lastEmail = await metaGet('lastEmail');
+    currentUser = { uid: lastUid, email: lastEmail || '' };
+    $('userChip').textContent = lastEmail || '';
+    await loadLocalState();
+    setLoggedIn(true);
+    if (!recurringDone) { recurringDone = true; generateRecurring(); }
+    updateSyncUI();
+    return true;
+  } catch (e) { return false; }
 }
 
 /* ---------- Datos: rutas y listeners ---------- */
@@ -279,21 +785,23 @@ function attachListeners() {
   listenersOn = true;
   var base = 'users/' + currentUser.uid;
   fbDb.onValue(fbDb.ref(db, base + '/profile'), function (s) {
-    var d = s.val(); if (d) profile = { name: '', email: '', currency: 'MXN', createdAt: 0, ...d };
+    var d = s.val(); if (d) { profile = mergeProfile(d); persistColl(base + '/profile'); }
     render();
   });
-  fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = s.val() || {}; dataLoaded.accounts = true; render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = mergeCollection(base + '/accounts', accounts, s.val() || {}); dataLoaded.accounts = true; persistColl(base + '/accounts'); render(); });
   fbDb.onValue(fbDb.ref(db, base + '/transactions'), function (s) {
-    transactions = s.val() || {}; dataLoaded.transactions = true;
+    transactions = mergeCollection(base + '/transactions', transactions, s.val() || {}); dataLoaded.transactions = true;
+    persistColl(base + '/transactions');
     ensureCategoriesSeeded();
     render();
     if (!recurringDone) { recurringDone = true; generateRecurring(); }
   });
-  fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = s.val() || {}; render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = s.val() || {}; dataLoaded.categories = true; ensureCategoriesSeeded(); render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) { recurring = s.val() || {}; });
+  fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = mergeCollection(base + '/budgets', budgets, s.val() || {}); persistColl(base + '/budgets'); render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = mergeCollection(base + '/categories', categories, s.val() || {}); dataLoaded.categories = true; ensureCategoriesSeeded(); persistColl(base + '/categories'); render(); });
+  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) { recurring = mergeCollection(base + '/recurring', recurring, s.val() || {}); persistColl(base + '/recurring'); });
   fbDb.onValue(fbDb.ref(db, base + '/myWallets'), function (s) {
-    myWallets = s.val() || {};
+    myWallets = mergeCollection(base + '/myWallets', myWallets, s.val() || {});
+    persistColl(base + '/myWallets');
     Object.keys(myWallets).forEach(attachWalletListener);
     renderWalletSelect(); render();
   });
@@ -304,7 +812,8 @@ function attachWalletListener(wid) {
   walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {} };
   fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
     var d = s.val() || {};
-    walletData[wid] = { name: d.name || 'Cartera conjunta', ownerUid: d.ownerUid, members: d.members || {}, accounts: d.accounts || {}, transactions: d.transactions || {} };
+    walletData[wid] = mergeWallet(wid, d);
+    persistColl('wallets/' + wid);
     renderWalletSelect(); render();
   });
 }
@@ -350,8 +859,7 @@ function ensureCategoriesSeeded() {
   if (Object.keys(categories).length > 0) return; /* ya hay categorías gestionadas */
   var seeded = deriveCategoriesFromTransactions(transactions);
   if (!Object.keys(seeded).length) return;
-  fbDb.set(fbDb.ref(db, 'users/' + currentUser.uid + '/categories'), seeded)
-    .catch(function (e) { console.warn('No se pudieron sembrar categorías:', e); });
+  dbSet('users/' + currentUser.uid + '/categories', seeded);
 }
 function sortedCategories(kind) {
   return Object.entries(categories).map(function (kv) { var c = kv[1]; c._id = kv[0]; return c; })
@@ -371,7 +879,7 @@ function countCategoryTxs(name, kind) {
 
 /* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
 async function generateRecurring() {
-  if (!fbReady || !currentUser) return;
+  if (!currentUser) return; /* v14: corre también sin internet (dbUpdate encola) */
   var today = todayISO();
   var updates = {};
   var changed = false;
@@ -402,7 +910,7 @@ async function generateRecurring() {
     }
   });
   if (changed) {
-    try { await fbDb.update(fbDb.ref(db), updates); } catch (e) { console.warn('No se pudieron generar recurrentes:', e); }
+    try { await dbUpdate(updates); } catch (e) { console.warn('No se pudieron generar recurrentes:', e); }
   }
 }
 
@@ -1562,8 +2070,7 @@ function toggleAccountVisible(id) {
   var a = curAccounts()[id];
   if (!a) return;
   openAccMenuId = null;
-  fbDb.update(fbDb.ref(db, basePath() + '/accounts/' + id), { visible: !accVisible(a) })
-    .catch(function (e) { alert('No se pudo cambiar la visibilidad: ' + (e.message || e)); });
+  dbUpdate(basePath() + '/accounts/' + id, { visible: !accVisible(a) });
 }
 function countAccountTxs(id) {
   return Object.values(curTransactions()).filter(function (t) { return t.accountId === id; }).length;
@@ -1575,8 +2082,7 @@ function deleteAccount(id) {
   var n = countAccountTxs(id);
   if (n > 0) { alert('No se puede eliminar "' + a.name + '" porque tiene ' + n + ' movimiento' + (n === 1 ? '' : 's') + '. Elimina primero sus movimientos.'); return; }
   if (!confirm('¿Eliminar la cuenta "' + a.name + '"? No tiene movimientos.')) return;
-  fbDb.remove(fbDb.ref(db, basePath() + '/accounts/' + id))
-    .catch(function (e) { alert('No se pudo eliminar la cuenta: ' + (e.message || e)); });
+  dbRemove(basePath() + '/accounts/' + id);
 }
 
 /* ----- Gestión de cuentas (punto 8): todas, incluidas las ocultas ----- */
@@ -1767,14 +2273,14 @@ async function saveAccountEdit() {
   var cur = balances()[id] || 0;
   var diff = Math.round((target - cur) * 100) / 100;
   try {
-    await fbDb.update(fbDb.ref(db, basePath() + '/accounts/' + id), {
+    await dbUpdate(basePath() + '/accounts/' + id, {
       name: name, type: $('aeType').value, description: ($('aeDesc').value || '').trim(),
       includeInTotal: $('aeInclude').checked, visible: $('aeVisible').checked
     });
     if (diff !== 0) {
       /* El saldo siempre se calcula por suma de movimientos: el cambio se
          registra como un ajuste "Modificar saldo" por la diferencia. */
-      await fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + uid()), {
+      await dbSet(basePath() + '/transactions/' + uid(), {
         date: todayISO(), accountId: id, category: 'Modificar saldo', subcategory: '',
         note: 'Ajuste de saldo inicial', amount: Math.abs(diff),
         type: diff > 0 ? 'income' : 'expense', tag: '', description: '', createdAt: Date.now()
@@ -1790,8 +2296,7 @@ function createAccount() {
   var type = (typeEl && typeEl.value) || 'other';
   if (!name) { alert('Escribe el nombre de la cuenta.'); return; }
   var id = uid();
-  fbDb.set(fbDb.ref(db, basePath() + '/accounts/' + id), { name: name, type: type, includeInTotal: true, visible: true, description: '', createdAt: Date.now() })
-    .catch(function (e) { alert('No se pudo crear la cuenta: ' + (e.message || e)); });
+  dbSet(basePath() + '/accounts/' + id, { name: name, type: type, includeInTotal: true, visible: true, description: '', createdAt: Date.now() });
 }
 function adjustBalance(accId) {
   openAccMenuId = null;
@@ -1808,8 +2313,7 @@ function adjustBalance(accId) {
     note: 'Ajuste de saldo', amount: Math.abs(diff),
     type: diff > 0 ? 'income' : 'expense', tag: '', description: '', createdAt: Date.now()
   };
-  fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + uid()), tx)
-    .catch(function (e) { alert('No se pudo ajustar el saldo: ' + (e.message || e)); });
+  dbSet(basePath() + '/transactions/' + uid(), tx);
 }
 function editBudget(cat) {
   var cur = (curBudgets()[cat] || {}).limit || 0;
@@ -1817,9 +2321,8 @@ function editBudget(cat) {
   if (input === null || input === '') return;
   var lim = parseFloat(String(input).replace(',', '.'));
   if (isNaN(lim) || lim < 0) { alert('Escribe un número válido.'); return; }
-  if (lim === 0) fbDb.remove(fbDb.ref(db, basePath() + '/budgets/' + cat)).catch(function () { /* noop */ });
-  else fbDb.set(fbDb.ref(db, basePath() + '/budgets/' + cat), { limit: lim })
-    .catch(function (e) { alert('No se pudo guardar el presupuesto: ' + (e.message || e)); });
+  if (lim === 0) dbRemove(basePath() + '/budgets/' + cat);
+  else dbSet(basePath() + '/budgets/' + cat, { limit: lim });
 }
 
 /* ---------- Exportar a Excel (punto 7) ---------- */
@@ -1984,8 +2487,7 @@ function addCategory() {
   var subs = ($('newCatSubs').value || '').split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s; });
   subs = subs.filter(function (s, i) { return subs.indexOf(s) === i; });
   var order = sortedCategories(kind).reduce(function (m, c) { return Math.max(m, c.order || 0); }, -1) + 1;
-  fbDb.set(fbDb.ref(db, catPath(uid())), { name: name, kind: kind, subcategories: subs, order: order })
-    .catch(function (e) { alert('No se pudo agregar la categoría: ' + (e.message || e)); });
+  dbSet(catPath(uid()), { name: name, kind: kind, subcategories: subs, order: order });
 }
 function editCatName(id) { editingCatNameId = id; render(); }
 function cancelCatNameEdit() { editingCatNameId = null; render(); }
@@ -1998,8 +2500,7 @@ function saveCatName(id) {
   var other = categoryByName(name, c.kind);
   if (other && other._id !== id) { alert('Ya existe una categoría de ' + (c.kind === 'expense' ? 'gasto' : 'ingreso') + ' con ese nombre.'); return; }
   editingCatNameId = null;
-  fbDb.update(fbDb.ref(db, catPath(id)), { name: name })
-    .catch(function (e) { alert('No se pudo guardar el nombre: ' + (e.message || e)); });
+  dbUpdate(catPath(id), { name: name });
 }
 function deleteCategory(id) {
   var c = categories[id];
@@ -2007,8 +2508,7 @@ function deleteCategory(id) {
   var n = countCategoryTxs(c.name, c.kind);
   if (n > 0) { alert('No se puede eliminar "' + c.name + '" porque tiene ' + n + ' movimiento' + (n === 1 ? '' : 's') + '. Elimina primero sus movimientos.'); return; }
   if (!confirm('¿Eliminar la categoría "' + c.name + '"?')) return;
-  fbDb.remove(fbDb.ref(db, catPath(id)))
-    .catch(function (e) { alert('No se pudo eliminar la categoría: ' + (e.message || e)); });
+  dbRemove(catPath(id));
 }
 function moveCategory(id, dir) {
   var c = categories[id];
@@ -2020,8 +2520,7 @@ function moveCategory(id, dir) {
   var updates = {};
   updates[catPath(id) + '/order'] = other.order || 0;
   updates[catPath(other._id) + '/order'] = c.order || 0;
-  fbDb.update(fbDb.ref(db), updates)
-    .catch(function (e) { alert('No se pudo reordenar: ' + (e.message || e)); });
+  dbUpdate(updates);
 }
 function addSubcategory(id) {
   var c = categories[id];
@@ -2032,15 +2531,13 @@ function addSubcategory(id) {
   var subs = (c.subcategories || []).slice();
   if (subs.indexOf(sub) >= 0) { alert('Esa subcategoría ya existe en "' + c.name + '".'); return; }
   subs.push(sub);
-  fbDb.update(fbDb.ref(db, catPath(id)), { subcategories: subs })
-    .catch(function (e) { alert('No se pudo agregar la subcategoría: ' + (e.message || e)); });
+  dbUpdate(catPath(id), { subcategories: subs });
 }
 function removeSubcategory(id, sub) {
   var c = categories[id];
   if (!c) return;
   var subs = (c.subcategories || []).filter(function (s) { return s !== sub; });
-  fbDb.update(fbDb.ref(db, catPath(id)), { subcategories: subs })
-    .catch(function (e) { alert('No se pudo quitar la subcategoría: ' + (e.message || e)); });
+  dbUpdate(catPath(id), { subcategories: subs });
 }
 
 /* Opciones de moneda (antes era un <select> estático). */
@@ -2057,9 +2554,8 @@ function openCurrencyPicker() {
 }
 function saveCurrency() {
   var c = $('currencySel').value;
-  fbDb.update(fbDb.ref(db, 'users/' + currentUser.uid + '/profile'), { currency: c })
-    .then(function () { profile.currency = c; render(); })
-    .catch(function (e) { alert('No se pudo guardar la moneda: ' + (e.message || e)); });
+  dbUpdate('users/' + currentUser.uid + '/profile', { currency: c })
+    .then(function () { profile.currency = c; render(); });
 }
 function toggleTheme() {
   theme = theme === 'dark' ? 'light' : 'dark';
@@ -2092,7 +2588,7 @@ function importBackup(ev) {
       Object.entries(data.accounts || {}).forEach(function (kv) { updates[basePath() + '/accounts/' + kv[0]] = kv[1]; });
       Object.entries(data.transactions || {}).forEach(function (kv) { updates[basePath() + '/transactions/' + kv[0]] = kv[1]; });
       Object.entries(data.budgets || {}).forEach(function (kv) { updates[basePath() + '/budgets/' + kv[0]] = kv[1]; });
-      fbDb.update(fbDb.ref(db), updates).then(function () { alert('Respaldo restaurado.'); }).catch(function (e) { alert('No se pudo restaurar: ' + (e.message || e)); });
+      dbUpdate(updates).then(function () { alert('Respaldo restaurado.'); });
     } catch (e) { alert('No se pudo leer el archivo: ' + e.message); }
   };
   reader.readAsText(file);
@@ -2106,15 +2602,17 @@ function createWallet() {
   var updates = {};
   updates['wallets/' + wid] = { name: name, ownerUid: currentUser.uid, members: {}, createdAt: Date.now() };
   updates['users/' + currentUser.uid + '/myWallets/' + wid] = true;
-  fbDb.update(fbDb.ref(db), updates).then(function () {
+  dbUpdate(updates).then(function () {
     currentWalletId = wid; render();
     alert('Cartera "' + name + '" creada. Ahora invítale por correo desde esta misma pantalla.');
-  }).catch(function (e) { alert('No se pudo crear la cartera: ' + (e.message || e)); });
+  });
 }
 async function inviteToWallet() {
   if (currentWalletId === 'personal') { alert('Primero selecciona una cartera conjunta arriba (o crea una).'); return; }
   var email = ($('inviteEmail').value || '').trim().toLowerCase();
   if (!email) { alert('Escribe el correo de la persona a invitar.'); return; }
+  /* La invitación necesita internet: busca el uid por correo en Firebase. */
+  if (!navigator.onLine || !fbReady) { alert('Para invitar a alguien necesitas internet. Inténtalo cuando vuelvas a tener conexión.'); return; }
   try {
     var key = email.replace(/\./g, ',');
     var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
@@ -2124,7 +2622,7 @@ async function inviteToWallet() {
     var updates = {};
     updates['wallets/' + currentWalletId + '/members/' + inviteeUid] = true;
     updates['users/' + inviteeUid + '/myWallets/' + currentWalletId] = true;
-    await fbDb.update(fbDb.ref(db), updates);
+    await dbUpdate(updates);
     alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
   } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
 }
@@ -2622,7 +3120,7 @@ async function saveForm(keepOpen) {
           type: 'expense', tag: '', description: '', transferId: transferId, createdAt: Date.now()
         };
       }
-      await fbDb.update(fbDb.ref(db), updates);
+      await dbUpdate(updates);
     } else {
       if (!formAccountId) { $('formMsg').textContent = 'Elige una cuenta.'; return; }
       var tx = { ...common, accountId: formAccountId, type: formKind === 'income' ? 'income' : 'expense' };
@@ -2632,10 +3130,10 @@ async function saveForm(keepOpen) {
         tx.createdAt = old.createdAt || Date.now();
         if (old.generatedKey) tx.generatedKey = old.generatedKey;
       }
-      await fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + id), tx);
+      await dbSet(basePath() + '/transactions/' + id, tx);
       /* Recurrente: solo al crear (no al editar), solo ingreso/gasto. */
       if (!formEditId && repeat !== 'none') {
-        await fbDb.set(fbDb.ref(db, basePath() + '/recurring/' + uid()), {
+        await dbSet(basePath() + '/recurring/' + uid(), {
           kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
           subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
           frequency: repeat, nextDate: advanceDate(date, repeat), active: true, createdAt: Date.now()
@@ -2665,9 +3163,9 @@ async function deleteCurrentTx() {
       Object.entries(curTransactions()).forEach(function (kv) {
         if (kv[1].transferId === formEditTransferId) updates[basePath() + '/transactions/' + kv[0]] = null;
       });
-      await fbDb.update(fbDb.ref(db), updates);
+      await dbUpdate(updates);
     } else {
-      await fbDb.remove(fbDb.ref(db, basePath() + '/transactions/' + formEditId));
+      await dbRemove(basePath() + '/transactions/' + formEditId);
     }
     closeForm();
   } catch (e) { $('formMsg').textContent = 'No se pudo eliminar: ' + (e.message || e); }
@@ -2851,7 +3349,7 @@ async function confirmImport() {
       if (t.transferId) tx.transferId = t.transferId;
       updates['users/' + currentUser.uid + '/transactions/' + uid()] = tx;
     });
-    await fbDb.update(fbDb.ref(db), updates);
+    await dbUpdate(updates);
     closeImport();
     alert('Importación completa: ' + importParsed.txs.length + ' movimientos importados a Mi cartera.');
     importParsed = null;
@@ -2911,6 +3409,10 @@ function wireUp() {
     if (openAccMenuId && !e.target.closest('.accmenu-wrap')) closeAccMenu();
   });
   $('btnDeleteTx').addEventListener('click', deleteCurrentTx);
+  /* v14: al volver la conexión se reintenta la cola y se reconectan los
+     listeners; al perderla solo cambia la píldora (nada debe fallar). */
+  window.addEventListener('online', onReconnect);
+  window.addEventListener('offline', updateSyncUI);
   $('importFile').addEventListener('change', onImportFile);
   $('btnConfirmImport').addEventListener('click', confirmImport);
   $('btnCancelImport').addEventListener('click', closeImport);

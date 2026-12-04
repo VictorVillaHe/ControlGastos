@@ -3,15 +3,23 @@
    en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
    detecta la actualización y los dispositivos que ya abrieron la app se
    quedan para siempre con la versión vieja en caché (eso pasó con v2). */
-var CACHE_NAME = 'controlgastos-v13';
+var CACHE_NAME = 'controlgastos-v14';
 var ASSETS = [
   './',
   './index.html',
   './app.js',
   './styles.css',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png',
+  './icon-512-maskable.png'
 ];
+/* v14: el SDK de Firebase se carga por import dinámico desde este CDN. Sin
+   caché en tiempo de ejecución, la app no arrancaría sin internet después
+   de la primera instalación. Se guarda con cache-first la primera vez que
+   se descarga (a través del SW, es decir, desde la segunda apertura). */
+var FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/13.4.0/';
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -51,6 +59,22 @@ self.addEventListener('message', function (event) {
 
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
+  var url = event.request.url;
+  if (url.indexOf(FIREBASE_CDN) === 0) {
+    event.respondWith(
+      caches.match(event.request).then(function (cached) {
+        if (cached) return cached;
+        return fetch(event.request).then(function (resp) {
+          if (resp && resp.ok) {
+            var copy = resp.clone();
+            caches.open(CACHE_NAME).then(function (cache) { cache.put(event.request, copy); });
+          }
+          return resp;
+        });
+      })
+    );
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then(function (cached) {
       return cached || fetch(event.request).then(function (resp) {
