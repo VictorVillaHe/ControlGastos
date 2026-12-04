@@ -52,6 +52,7 @@
         <button type="button" data-view="total">Total</button>
         <button type="button" data-view="note">Nota</button>
       </div>
+      <input id="transSearch" class="searchbar" type="search" placeholder="Buscar por descripción, categoría, cuenta o nota...">
       <div id="transContent"></div>
     </section>
 
@@ -86,7 +87,10 @@
 <!-- ============ FORMULARIO DE MOVIMIENTO ============ -->
 <div id="formModal" class="modal-back hidden">
   <div class="modal">
-    <h2 id="formTitle">Nuevo movimiento</h2>
+    <div class="modal-head">
+      <button id="btnCloseForm" class="backbtn" type="button" aria-label="Volver">← Volver</button>
+      <h2 id="formTitle">Nuevo movimiento</h2>
+    </div>
     <div class="formtabs">
       <button type="button" id="ftIncome" class="income">Ingreso</button>
       <button type="button" id="ftExpense" class="expense">Gasto</button>
@@ -158,6 +162,55 @@
     <button id="btnDeleteTx" class="btn danger hidden" type="button">Eliminar movimiento</button>
     <button id="btnCancelForm" class="btn ghost" type="button">Cancelar</button>
     <p id="formMsg" class="loginmsg"></p>
+  </div>
+</div>
+
+<!-- ============ EDITAR CUENTA ============ -->
+<div id="accEditModal" class="modal-back hidden">
+  <div class="modal">
+    <div class="modal-head">
+      <button id="btnCloseAccEdit" class="backbtn" type="button" aria-label="Volver">← Volver</button>
+      <h2 id="accEditTitle">Editar cuenta</h2>
+    </div>
+    <div class="field">
+      <label for="aeType">Tipo</label>
+      <select id="aeType">
+        <option value="cash">Efectivo</option>
+        <option value="bank">Banco</option>
+        <option value="credit">Tarjeta de crédito</option>
+        <option value="savings">Ahorro</option>
+        <option value="investment">Inversión</option>
+        <option value="loan">Préstamos</option>
+        <option value="emoney">Pago electrónico</option>
+        <option value="other">Otra</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="aeName">Nombre</label>
+      <input id="aeName" type="text">
+    </div>
+    <div class="field">
+      <label for="aeInitial">Dinero inicial (saldo actual de la cuenta)</label>
+      <input id="aeInitial" type="number" step="0.01" inputmode="decimal">
+      <p class="small">Si cambias este valor se registra un ajuste "Modificar saldo" por la diferencia.</p>
+    </div>
+    <div class="field">
+      <label for="aeDesc">Descripción</label>
+      <input id="aeDesc" type="text" placeholder="Opcional">
+    </div>
+    <div class="field checkrow">
+      <label for="aeInclude">Incluir en el Total</label>
+      <input id="aeInclude" type="checkbox">
+    </div>
+    <div class="field checkrow">
+      <label for="aeVisible">Mostrar cuenta</label>
+      <input id="aeVisible" type="checkbox">
+    </div>
+    <div class="btnrow">
+      <button id="btnSaveAccEdit" class="btn" type="button">Guardar</button>
+      <button id="btnDeleteAccEdit" class="btn danger" type="button" aria-label="Eliminar cuenta">🗑</button>
+    </div>
+    <p id="accEditMsg" class="loginmsg"></p>
   </div>
 </div>
 

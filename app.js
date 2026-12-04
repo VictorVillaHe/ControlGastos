@@ -65,6 +65,12 @@ var currentTab = 'trans';
 var transView = 'daily';
 var currentMonth = monthOf(todayISO());
 var searchQuery = '';
+var transSearchQuery = '';
+/* Ronda dic 2026: vista de cuentas (list | manage | detail) y detalle por cuenta. */
+var accountsView = 'list';
+var detailAccId = null, detailTab = 'daily', detailMonth = currentMonth, detailYear = String(new Date().getFullYear());
+var openAccMenuId = null;
+var editingAccId = null;
 var theme = 'light';
 try { theme = localStorage.getItem('cg_theme') || 'light'; } catch (e) { /* sin almacenamiento */ }
 if (theme === 'dark') document.body.classList.add('dark');
@@ -207,6 +213,16 @@ function accountName(id) {
 function accountTypeLabel(t) {
   return { cash: 'Efectivo', bank: 'Banco', credit: 'Tarjeta de crédito', savings: 'Ahorro', investment: 'Inversión', loan: 'Préstamos', emoney: 'Pago electrónico', other: 'Otra' }[t] || 'Otra';
 }
+/* Campos nuevos de cuenta (dic 2026): las cuentas viejas sin ellos se tratan como true/true/''. */
+function accIncluded(a) { return !a || a.includeInTotal !== false; }
+function accVisible(a) { return !a || a.visible !== false; }
+function accDescription(a) { return (a && a.description) || ''; }
+var ACCOUNT_ICONS = { cash: '💵', bank: '🏦', credit: '💳', savings: '🐷', investment: '📈', loan: '🤝', emoney: '📱', other: '📁' };
+function accountTypeIcon(t) { return ACCOUNT_ICONS[t] || '📁'; }
+/* Texto sin acentos y en minúsculas, para la búsqueda rápida. */
+function normText(s) {
+  return String(s == null ? '' : s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
 function balances() {
   var out = {};
   Object.keys(curAccounts()).forEach(function (id) { out[id] = 0; });
@@ -346,15 +362,19 @@ function maybeOfferImport() {
 }
 
 /* ---------- Transacciones: vistas ---------- */
-function monthTxs() {
+function monthTxsFor(ym) {
   return Object.entries(curTransactions())
     .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
-    .filter(function (t) { return monthOf(t.date) === currentMonth; })
+    .filter(function (t) { return monthOf(t.date) === ym; })
     .sort(function (a, b) { return String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0); });
 }
+function monthTxs() { return monthTxsFor(currentMonth); }
 function sums(list) {
+  /* Respeta "Incluir en el Total": los movimientos de cuentas excluidas no suman. */
   var inc = 0, exp = 0;
   list.forEach(function (t) {
+    var a = t.accountId ? curAccounts()[t.accountId] : null;
+    if (a && !accIncluded(a)) return;
     if (t.type === 'income') inc += +t.amount || 0;
     else if (t.type === 'expense') exp += +t.amount || 0;
   });
@@ -383,16 +403,29 @@ function txRowHTML(t) {
 function renderTrans() {
   var el = $('transContent');
   var list = monthTxs();
+  /* Búsqueda rápida (extra 5): filtra la lista del Diario por descripción,
+     categoría, cuenta o nota. Calendario/Mensual/Total ignoran el filtro. */
+  var viewList = list;
+  var q = normText(transSearchQuery.trim());
+  if (q) {
+    viewList = list.filter(function (t) {
+      return normText([t.description, t.category, t.subcategory, accountName(t.accountId), t.note, t.tag].join(' ')).indexOf(q) >= 0;
+    });
+  }
   if (transView === 'daily') {
     var html = summaryHTML(list);
     var byDay = {};
-    list.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
+    viewList.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
     var days = Object.keys(byDay).sort().reverse();
-    if (!days.length) html += '<div class="card muted">No hay movimientos en este mes. Toca + para agregar uno.</div>';
+    if (!days.length) html += '<div class="card muted">' + (q ? 'Sin resultados para esta búsqueda en este mes.' : 'No hay movimientos en este mes. Toca + para agregar uno.') + '</div>';
     days.forEach(function (day) {
       var dayTxs = byDay[day];
       var shown = new Set();
-      html += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) { return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0); }, 0)) + '</span></div>';
+      html += '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
+        var acc = t.accountId ? curAccounts()[t.accountId] : null;
+        if (acc && !accIncluded(acc)) return a; /* respeta "Incluir en el Total" */
+        return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0);
+      }, 0)) + '</span></div>';
       dayTxs.forEach(function (t) {
         if (isTransfer(t) && t.transferId) {
           if (shown.has(t.transferId)) return;
@@ -428,6 +461,8 @@ function calendarHTML(list) {
   var startDow = (first.getDay() + 6) % 7; /* lunes = 0 */
   var perDay = {};
   list.forEach(function (t) {
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
     var d = dateOnly(t.date);
     perDay[d] = perDay[d] || { inc: 0, exp: 0 };
     if (t.type === 'income') perDay[d].inc += +t.amount || 0;
@@ -450,6 +485,8 @@ function monthlyHTML(list) {
   var byCat = {};
   list.forEach(function (t) {
     if (t.type !== 'income' && t.type !== 'expense') return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
     var k = (t.type === 'income' ? 'I|' : 'G|') + (t.category || 'General');
     byCat[k] = (byCat[k] || 0) + (+t.amount || 0);
   });
@@ -466,7 +503,12 @@ function monthlyHTML(list) {
 function totalHTML(list) {
   var html = '<div class="card"><h3>Presupuestos del mes</h3><p class="muted">Toca una categoría para cambiar su límite mensual.</p>';
   var spent = {};
-  list.forEach(function (t) { if (t.type === 'expense') spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0); });
+  list.forEach(function (t) {
+    if (t.type !== 'expense') return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
+    spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0);
+  });
   var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets())));
   if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Agrega un gasto y luego ponle límite aquí.</p>';
   cats.forEach(function (cat) {
@@ -516,7 +558,12 @@ function renderStats() {
   var list = monthTxs();
   function byCat(type) {
     var m = {};
-    list.forEach(function (t) { if (t.type === type) m[t.category || 'General'] = (m[t.category || 'General'] || 0) + (+t.amount || 0); });
+    list.forEach(function (t) {
+      if (t.type !== type) return;
+      var acc = t.accountId ? curAccounts()[t.accountId] : null;
+      if (acc && !accIncluded(acc)) return; /* respeta "Incluir en el Total" */
+      m[t.category || 'General'] = (m[t.category || 'General'] || 0) + (+t.amount || 0);
+    });
     return Object.entries(m).map(function (kv) { return { name: kv[0], value: kv[1] }; }).sort(function (a, b) { return b.value - a.value; });
   }
   function section(title, entries, cls) {
@@ -527,54 +574,334 @@ function renderStats() {
     });
     return html + '</ul></div></div>';
   }
-  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos');
+  $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos') + comparisonHTML();
+}
+/* Comparativa mes actual vs mes anterior (extra 4). Solo texto/números. */
+function comparisonHTML() {
+  var cur = sums(monthTxs());
+  var prev = sums(monthTxsFor(shiftMonth(currentMonth, -1)));
+  function row(label, c, p, goodWhenUp) {
+    var diff = c - p;
+    var pct = p !== 0 ? (diff / p * 100) : null;
+    var up = diff > 0.005, down = diff < -0.005;
+    var arrow = up ? '▲' : down ? '▼' : '—';
+    var good = up ? goodWhenUp : down ? !goodWhenUp : true;
+    var cls = up || down ? (good ? 'pos' : 'neg') : '';
+    var pctTxt = pct === null ? (c > 0 ? 'nuevo' : '—') : (pct >= 0 ? '+' : '') + pct.toFixed(0) + '%';
+    return '<div class="cmp-row"><span>' + label + '</span><span>' + fmt(p) + ' → <b>' + fmt(c) + '</b></span>' +
+      '<span class="' + cls + '">' + arrow + ' ' + fmt(diff) + ' (' + pctTxt + ')</span></div>';
+  }
+  return '<div class="card"><h3>Comparativa con ' + esc(monthLabel(shiftMonth(currentMonth, -1))) + '</h3>' +
+    row('Ingresos', cur.inc, prev.inc, true) +
+    row('Gastos', cur.exp, prev.exp, false) +
+    row('Balance', cur.inc - cur.exp, prev.inc - prev.exp, true) +
+    '<p class="small">Solo cuentas con "Incluir en el Total" activado.</p></div>';
 }
 
 /* ---------- Cuentas ---------- */
 function renderAccounts() {
+  if (accountsView === 'detail' && detailAccId && curAccounts()[detailAccId]) { renderAccountDetail(); return; }
+  if (accountsView === 'manage') { renderManageAccounts(); return; }
+  renderAccountsList();
+}
+function accMenuHTML(id, a) {
+  if (openAccMenuId !== id) return '';
+  return '<div class="accmenu">' +
+    '<button type="button" onclick="event.stopPropagation(); openAccountDetail(\'' + esc(id) + '\')">Ver detalle</button>' +
+    '<button type="button" onclick="event.stopPropagation(); openEditAccount(\'' + esc(id) + '\')">Editar</button>' +
+    '<button type="button" onclick="event.stopPropagation(); adjustBalance(\'' + esc(id) + '\')">Modificar saldo</button>' +
+    '<button type="button" onclick="event.stopPropagation(); toggleAccountVisible(\'' + esc(id) + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
+    '<button type="button" class="danger-item" onclick="event.stopPropagation(); deleteAccount(\'' + esc(id) + '\')">Eliminar</button>' +
+    '</div>';
+}
+function renderAccountsList() {
   var bals = balances();
   var accs = curAccounts();
   var grouped = {};
   Object.entries(accs).forEach(function (kv) {
     var a = kv[1]; a._id = kv[0];
+    if (!accVisible(a)) return; /* las ocultas no salen aquí (sí en Gestionar cuentas) */
     (grouped[a.type || 'other'] = grouped[a.type || 'other'] || []).push(a);
   });
-  var html = '<div class="card"><h3>Nueva cuenta</h3>' +
-    '<div class="field"><label for="newAccName">Nombre</label><input id="newAccName" type="text" placeholder="Ej. Santander débito"></div>' +
-    '<div class="field"><label for="newAccType">Tipo</label><select id="newAccType">' +
-    ['cash', 'bank', 'credit', 'savings', 'investment', 'loan', 'emoney', 'other'].map(function (t) {
-      return '<option value="' + t + '">' + accountTypeLabel(t) + '</option>';
-    }).join('') + '</select></div>' +
-    '<button class="btn" type="button" onclick="createAccount()">Crear cuenta</button></div>';
+  var html = '<div class="acchead"><h2>Cuentas</h2><div class="acchead-btns">' +
+    '<button class="btn small ghost" type="button" onclick="exportExcel()">Descargar Excel</button>' +
+    '<button class="btn small ghost" type="button" onclick="showManageAccounts()">Gestionar cuentas</button>' +
+    '</div></div>';
   html += '<p class="small">Los saldos de tarjetas son una aproximación; verificar en el teléfono.</p>';
   var types = Object.keys(grouped).sort();
-  if (!types.length) html += '<div class="card muted">Aún no tienes cuentas. Crea la primera arriba o importa tu Excel.</div>';
+  if (!types.length) html += '<div class="card muted">Aún no tienes cuentas visibles. Crea una en "Gestionar cuentas" o importa tu Excel.</div>';
   types.forEach(function (t) {
-    html += '<div class="acctype">' + esc(accountTypeLabel(t)) + '</div>';
-    grouped[t].forEach(function (a) {
+    var list = grouped[t];
+    /* Total del grupo: solo cuentas con "Incluir en el Total". */
+    var groupTotal = list.reduce(function (s, a) { return s + (accIncluded(a) ? (bals[a._id] || 0) : 0); }, 0);
+    html += '<div class="accgroup-head"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
+      '<span class="accgroup-name">' + esc(accountTypeLabel(t)) + '</span>' +
+      '<span class="accgroup-meta">' + list.length + (list.length === 1 ? ' cuenta' : ' cuentas') + '</span>' +
+      '<b class="accgroup-total">' + fmt(groupTotal) + '</b></div><div class="accgroup-rows">';
+    list.forEach(function (a) {
       var bal = bals[a._id] || 0;
       var extra = '';
       if (t === 'credit') {
         var aPagar = bal < 0 ? -bal : 0;
         extra = '<span class="credit">Saldo a pagar: ' + fmt(aPagar) + '</span>';
       }
-      html += '<div class="accrow"><div><b>' + esc(a.name) + '</b>' +
-        '<span class="sub">Saldo restante</span></div>' +
-        '<div class="bal">' + fmt(bal) + extra +
-        '<br><button class="linkbtn" type="button" onclick="adjustBalance(\'' + esc(a._id) + '\')">Modificar saldo</button></div></div>';
+      html += '<div class="accrow" onclick="openAccountDetail(\'' + esc(a._id) + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
+        '<span class="sub">Saldo restante</span>' +
+        (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
+        '<div class="bal">' + fmt(bal) + extra + '</div>' +
+        '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + esc(a._id) + '\')">⋯</button>' +
+        accMenuHTML(a._id, a) + '</div></div>';
     });
+    html += '</div>';
   });
   $('accountsContent').innerHTML = html;
 }
+function showManageAccounts() { accountsView = 'manage'; openAccMenuId = null; renderAccounts(); }
+function showAccountsList() { accountsView = 'list'; detailAccId = null; openAccMenuId = null; renderAccounts(); }
+function toggleAccMenu(id) {
+  openAccMenuId = openAccMenuId === id ? null : id;
+  renderAccounts();
+}
+function closeAccMenu() {
+  if (!openAccMenuId) return;
+  openAccMenuId = null;
+  if (currentTab === 'accounts' && accountsView === 'list') renderAccounts();
+}
+function toggleAccountVisible(id) {
+  var a = curAccounts()[id];
+  if (!a) return;
+  openAccMenuId = null;
+  fbDb.update(fbDb.ref(db, basePath() + '/accounts/' + id), { visible: !accVisible(a) })
+    .catch(function (e) { alert('No se pudo cambiar la visibilidad: ' + (e.message || e)); });
+}
+function countAccountTxs(id) {
+  return Object.values(curTransactions()).filter(function (t) { return t.accountId === id; }).length;
+}
+function deleteAccount(id) {
+  var a = curAccounts()[id];
+  if (!a) return;
+  openAccMenuId = null;
+  var n = countAccountTxs(id);
+  if (n > 0) { alert('No se puede eliminar "' + a.name + '" porque tiene ' + n + ' movimiento' + (n === 1 ? '' : 's') + '. Elimina primero sus movimientos.'); return; }
+  if (!confirm('¿Eliminar la cuenta "' + a.name + '"? No tiene movimientos.')) return;
+  fbDb.remove(fbDb.ref(db, basePath() + '/accounts/' + id))
+    .catch(function (e) { alert('No se pudo eliminar la cuenta: ' + (e.message || e)); });
+}
+
+/* ----- Gestión de cuentas (punto 8): todas, incluidas las ocultas ----- */
+function renderManageAccounts() {
+  var bals = balances();
+  var accs = Object.entries(curAccounts()).map(function (kv) { var a = kv[1]; a._id = kv[0]; return a; })
+    .sort(function (x, y) { return (x.type || '').localeCompare(y.type || '') || (x.name || '').localeCompare(y.name || ''); });
+  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showAccountsList()">← Volver</button><h2>Gestionar cuentas</h2></div>';
+  if (!accs.length) html += '<div class="card muted">Aún no tienes cuentas.</div>';
+  accs.forEach(function (a) {
+    html += '<div class="accrow manage-row"><div class="accinfo"><b>' + esc(a.name) + ' ' +
+      (accVisible(a) ? '' : '<span class="badge-hidden">Oculta</span>') + '</b>' +
+      '<span class="sub">' + esc(accountTypeLabel(a.type)) + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</span></div>' +
+      '<div class="bal">' + fmt(bals[a._id] || 0) + '</div>' +
+      '<div class="manage-btns">' +
+      '<button class="btn small ghost" type="button" onclick="openEditAccount(\'' + esc(a._id) + '\')">Editar</button>' +
+      '<button class="btn small ghost" type="button" onclick="toggleAccountVisible(\'' + esc(a._id) + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
+      '<button class="btn small danger" type="button" onclick="deleteAccount(\'' + esc(a._id) + '\')">Eliminar</button>' +
+      '</div></div>';
+  });
+  html += '<div class="card"><h3>Crear cuenta</h3>' +
+    '<div class="field"><label for="mgAccName">Nombre</label><input id="mgAccName" type="text" placeholder="Ej. Santander débito"></div>' +
+    '<div class="field"><label for="mgAccType">Tipo</label><select id="mgAccType">' +
+    ['cash', 'bank', 'credit', 'savings', 'investment', 'loan', 'emoney', 'other'].map(function (t) {
+      return '<option value="' + t + '">' + accountTypeLabel(t) + '</option>';
+    }).join('') + '</select></div>' +
+    '<button class="btn" type="button" onclick="createAccount()">Crear cuenta</button></div>';
+  $('accountsContent').innerHTML = html;
+}
+
+/* ----- Detalle / extracto por cuenta (punto 5) ----- */
+function openAccountDetail(id) {
+  if (!curAccounts()[id]) return;
+  accountsView = 'detail'; detailAccId = id; detailTab = 'daily';
+  detailMonth = currentMonth; detailYear = String(new Date().getFullYear());
+  openAccMenuId = null;
+  renderAccounts();
+}
+function accountTxList(id) {
+  return Object.entries(curTransactions())
+    .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
+    .filter(function (t) { return t.accountId === id; })
+    .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || (a.createdAt || 0) - (b.createdAt || 0); });
+}
+function runningBalances(list) {
+  var bal = 0, map = {};
+  list.forEach(function (t) { bal += signed(t); map[t._id] = bal; });
+  return map;
+}
+function transferCounterpart(t) {
+  if (!t.transferId) return null;
+  var found = null;
+  Object.entries(curTransactions()).forEach(function (kv) {
+    var x = kv[1];
+    if (x.transferId === t.transferId && kv[0] !== t._id) found = { ...x, _id: kv[0] };
+  });
+  return found;
+}
+function renderAccountDetail() {
+  var a = curAccounts()[detailAccId];
+  if (!a) { showAccountsList(); return; }
+  var bals = balances();
+  var all = accountTxList(detailAccId);
+  var runMap = runningBalances(all);
+  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showAccountsList()">← Volver</button>' +
+    '<h2>' + esc(a.name) + '</h2>' +
+    '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + esc(detailAccId) + '\')">✎</button></div>';
+  html += '<p class="small">' + esc(accountTypeLabel(a.type)) + (accDescription(a) ? ' · ' + esc(accDescription(a)) : '') + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</p>';
+  html += '<div class="subnav">' +
+    '<button type="button" class="' + (detailTab === 'daily' ? 'active' : '') + '" onclick="setDetailTab(\'daily\')">Diario</button>' +
+    '<button type="button" class="' + (detailTab === 'monthly' ? 'active' : '') + '" onclick="setDetailTab(\'monthly\')">Mensual</button>' +
+    '<button type="button" class="' + (detailTab === 'yearly' ? 'active' : '') + '" onclick="setDetailTab(\'yearly\')">Anual</button>' +
+    '</div>';
+  if (detailTab === 'daily') {
+    html += '<div class="monthnav"><button type="button" onclick="detailShiftMonth(-1)">&#8249;</button>' +
+      '<span class="label">' + esc(monthLabel(detailMonth)) + '</span>' +
+      '<button type="button" onclick="detailShiftMonth(1)">&#8250;</button></div>';
+    var period = all.filter(function (t) { return monthOf(t.date) === detailMonth; });
+    html += detailSummaryHTML(period, bals[detailAccId] || 0);
+    var byDay = {};
+    period.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
+    var days = Object.keys(byDay).sort().reverse();
+    if (!days.length) html += '<div class="card muted">Sin movimientos en este mes.</div>';
+    days.forEach(function (day) {
+      html += '<div class="dayhead">' + esc(dayLabel(day)) + '</div>';
+      byDay[day].slice().reverse().forEach(function (t) { html += detailRowHTML(t, runMap); });
+    });
+  } else if (detailTab === 'monthly') {
+    html += '<div class="monthnav"><button type="button" onclick="detailShiftYear(-1)">&#8249;</button>' +
+      '<span class="label">' + esc(detailYear) + '</span>' +
+      '<button type="button" onclick="detailShiftYear(1)">&#8250;</button></div>';
+    html += aggregateListHTML(all, 'month', detailYear);
+  } else {
+    html += aggregateListHTML(all, 'year', null);
+  }
+  $('accountsContent').innerHTML = html;
+}
+function setDetailTab(tab) { detailTab = tab; renderAccounts(); }
+function detailShiftMonth(n) { detailMonth = shiftMonth(detailMonth, n); renderAccounts(); }
+function detailShiftYear(n) { detailYear = String(+detailYear + n); renderAccounts(); }
+function detailSummaryHTML(period, currentBal) {
+  var dep = 0, ret = 0;
+  period.forEach(function (t) {
+    var s = signed(t);
+    if (s >= 0) dep += s; else ret += -s;
+  });
+  return '<div class="summary">' +
+    '<div class="box"><span>Depósito</span><b class="pos">' + fmt(dep) + '</b></div>' +
+    '<div class="box"><span>Retiro</span><b class="neg">' + fmt(ret) + '</b></div>' +
+    '<div class="box"><span>Balance</span><b class="' + (dep - ret >= 0 ? 'pos' : 'neg') + '">' + fmt(dep - ret) + '</b></div>' +
+    '<div class="box"><span>Saldo</span><b>' + fmt(currentBal) + '</b></div>' +
+    '</div>';
+}
+function detailRowHTML(t, runMap) {
+  var s = signed(t);
+  var cls = s >= 0 ? 'income' : 'expense';
+  var amt = (s >= 0 ? '+' : '−') + fmt(Math.abs(s));
+  var title, sub;
+  if (isTransfer(t)) {
+    var other = transferCounterpart(t);
+    var otherName = other ? accountName(other.accountId) : '¿?';
+    var from = t.type === 'transfer_out' ? accountName(t.accountId) : otherName;
+    var to = t.type === 'transfer_out' ? otherName : accountName(t.accountId);
+    title = 'Transferencia';
+    sub = esc(from) + ' → ' + esc(to);
+  } else {
+    title = t.category || 'General';
+    sub = esc(accountName(t.accountId)) + (t.subcategory ? ' · ' + esc(t.subcategory) : '') + (t.note ? ' · ' + esc(t.note) : '');
+  }
+  return '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+    '<span class="cat"><b>' + esc(title) + '</b><span>' + sub + '</span></span>' +
+    '<span class="amtcol"><span class="amt ' + cls + '">' + amt + '</span>' +
+    '<span class="runbal">Saldo ' + fmt(runMap[t._id] || 0) + '</span></span></button>';
+}
+function aggregateListHTML(all, level, year) {
+  var groups = {};
+  all.forEach(function (t) {
+    var key = level === 'month' ? monthOf(t.date) : String(t.date).slice(0, 4);
+    if (level === 'month' && year && !key.startsWith(year + '-')) return;
+    groups[key] = groups[key] || { dep: 0, ret: 0 };
+    var s = signed(t);
+    if (s >= 0) groups[key].dep += s; else groups[key].ret += -s;
+  });
+  var keys = Object.keys(groups).sort().reverse();
+  if (!keys.length) return '<div class="card muted">Sin movimientos.</div>';
+  var html = '';
+  keys.forEach(function (k) {
+    var g = groups[k];
+    var label = level === 'month' ? monthLabel(k) : k;
+    var go = level === 'month'
+      ? 'onclick="goDetailMonth(\'' + esc(k) + '\')"'
+      : 'onclick="goDetailYear(\'' + esc(k) + '\')"';
+    html += '<button type="button" class="txrow" ' + go + '>' +
+      '<span class="cat"><b>' + esc(label) + '</b><span>Depósito ' + fmt(g.dep) + ' · Retiro ' + fmt(g.ret) + '</span></span>' +
+      '<span class="amt ' + (g.dep - g.ret >= 0 ? 'income' : 'expense') + '">' + fmt(g.dep - g.ret) + '</span></button>';
+  });
+  return html;
+}
+function goDetailMonth(ym) { detailMonth = ym; detailTab = 'daily'; renderAccounts(); }
+function goDetailYear(y) { detailYear = y; detailTab = 'monthly'; renderAccounts(); }
+
+/* ----- Editar cuenta (punto 6) ----- */
+function openEditAccount(id) {
+  var a = curAccounts()[id];
+  if (!a) return;
+  editingAccId = id;
+  openAccMenuId = null;
+  $('accEditTitle').textContent = 'Editar cuenta';
+  $('aeType').value = a.type || 'other';
+  $('aeName').value = a.name || '';
+  $('aeInitial').value = String(Math.round((balances()[id] || 0) * 100) / 100);
+  $('aeDesc').value = accDescription(a);
+  $('aeInclude').checked = accIncluded(a);
+  $('aeVisible').checked = accVisible(a);
+  $('accEditMsg').textContent = '';
+  $('accEditModal').classList.remove('hidden');
+}
+function closeAccEdit() { $('accEditModal').classList.add('hidden'); editingAccId = null; }
+async function saveAccountEdit() {
+  if (!editingAccId) return;
+  var id = editingAccId;
+  var name = ($('aeName').value || '').trim();
+  if (!name) { $('accEditMsg').textContent = 'Escribe el nombre de la cuenta.'; return; }
+  var target = parseFloat(String($('aeInitial').value).replace(',', '.'));
+  if (isNaN(target)) { $('accEditMsg').textContent = 'Escribe un número válido en Dinero inicial.'; return; }
+  var cur = balances()[id] || 0;
+  var diff = Math.round((target - cur) * 100) / 100;
+  try {
+    await fbDb.update(fbDb.ref(db, basePath() + '/accounts/' + id), {
+      name: name, type: $('aeType').value, description: ($('aeDesc').value || '').trim(),
+      includeInTotal: $('aeInclude').checked, visible: $('aeVisible').checked
+    });
+    if (diff !== 0) {
+      /* El saldo siempre se calcula por suma de movimientos: el cambio se
+         registra como un ajuste "Modificar saldo" por la diferencia. */
+      await fbDb.set(fbDb.ref(db, basePath() + '/transactions/' + uid()), {
+        date: todayISO(), accountId: id, category: 'Modificar saldo', subcategory: '',
+        note: 'Ajuste de saldo inicial', amount: Math.abs(diff),
+        type: diff > 0 ? 'income' : 'expense', tag: '', description: '', createdAt: Date.now()
+      });
+    }
+    closeAccEdit();
+  } catch (e) { $('accEditMsg').textContent = 'No se pudo guardar: ' + (e.message || e); }
+}
 function createAccount() {
-  var name = ($('newAccName').value || '').trim();
-  var type = $('newAccType').value;
+  var nameEl = $('mgAccName') || $('newAccName');
+  var typeEl = $('mgAccType') || $('newAccType');
+  var name = (nameEl && nameEl.value || '').trim();
+  var type = (typeEl && typeEl.value) || 'other';
   if (!name) { alert('Escribe el nombre de la cuenta.'); return; }
   var id = uid();
-  fbDb.set(fbDb.ref(db, basePath() + '/accounts/' + id), { name: name, type: type, createdAt: Date.now() })
+  fbDb.set(fbDb.ref(db, basePath() + '/accounts/' + id), { name: name, type: type, includeInTotal: true, visible: true, description: '', createdAt: Date.now() })
     .catch(function (e) { alert('No se pudo crear la cuenta: ' + (e.message || e)); });
 }
 function adjustBalance(accId) {
+  openAccMenuId = null;
   var bals = balances();
   var cur = bals[accId] || 0;
   var input = prompt('Saldo nuevo deseado para ' + accountName(accId) + ' (saldo actual: ' + fmt(cur) + ')', String(Math.round(cur * 100) / 100));
@@ -602,6 +929,50 @@ function editBudget(cat) {
     .catch(function (e) { alert('No se pudo guardar el presupuesto: ' + (e.message || e)); });
 }
 
+/* ---------- Exportar a Excel (punto 7) ---------- */
+var EXPORT_HEADERS = ['Según un período', 'Cuentas', 'Categoría', 'Subcategorías', 'Nota', 'MXN', 'Ingreso/Gasto', 'Etiqueta', 'Descripción', 'Importe', 'Moneda', 'Cuentas'];
+var EXPORT_TYPE_LABELS = { income: 'Ingreso', expense: 'Gastos', transfer_in: 'Dinero ingresado', transfer_out: 'Dinero gastado' };
+function txDateTime(t) {
+  var d = String(t.date || '').slice(0, 10);
+  if (!d) return '';
+  var m = String(t.date || '').match(/T(\d{2}:\d{2}:\d{2})/);
+  return d + ' ' + (m ? m[1] : '00:00:00');
+}
+function buildExportRows(txs, accs, currency) {
+  /* Función pura y comprobable: encabezados exactos + 1 fila por movimiento
+     (las transferencias ya son 2 movimientos espejo en los datos). */
+  var rows = [EXPORT_HEADERS.slice()];
+  var sorted = txs.slice().sort(function (a, b) {
+    return String(b.date).localeCompare(String(a.date)) || (b.createdAt || 0) - (a.createdAt || 0);
+  });
+  sorted.forEach(function (t) {
+    var amt = Math.round((+t.amount || 0) * 100) / 100;
+    rows.push([
+      txDateTime(t),
+      (accs[t.accountId] && accs[t.accountId].name) || 'Sin cuenta',
+      t.category || '', t.subcategory || '', t.note || '',
+      amt,
+      EXPORT_TYPE_LABELS[t.type] || '',
+      t.tag || '', t.description || '',
+      amt,
+      currency || 'MXN',
+      amt
+    ]);
+  });
+  return rows;
+}
+async function exportExcel() {
+  try {
+    await loadXLSX();
+    var txs = Object.entries(curTransactions()).map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; });
+    var rows = buildExportRows(txs, curAccounts(), profile.currency);
+    var ws = XLSX.utils.aoa_to_sheet(rows);
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
+    XLSX.writeFile(wb, 'ControlGastos.xlsx');
+  } catch (e) { alert('No se pudo descargar el Excel: ' + (e.message || e)); }
+}
+
 /* ---------- Más (ajustes, respaldo, carteras) ---------- */
 function renderMore() {
   var html = '';
@@ -622,6 +993,7 @@ function renderMore() {
 
   html += '<div class="card"><h3>Respaldo</h3>' +
     '<button class="btn" type="button" onclick="exportBackup()">Exportar respaldo (JSON)</button>' +
+    '<button class="btn secondary" type="button" onclick="exportExcel()">Descargar Excel</button>' +
     '<div class="field"><label for="backupFile">Restaurar desde un respaldo JSON</label><input id="backupFile" type="file" accept=".json,application/json"></div>' +
     '<button class="btn secondary" type="button" onclick="openImport()">Importar Excel</button></div>';
 
@@ -629,7 +1001,7 @@ function renderMore() {
     '<button class="btn ghost" type="button" onclick="toggleTheme()">Cambiar a modo ' + (theme === 'dark' ? 'claro' : 'oscuro') + '</button></div>';
 
   html += '<div class="card"><h3>Ayuda</h3>' +
-    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas. En Total toca una categoría para ponerle límite mensual. En Cuentas puedes crear cuentas y modificar su saldo. En Estad. ves el pastel de gastos e ingresos del mes. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
+    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas y usa la búsqueda de arriba para filtrar la lista. Toca un movimiento para editarlo o eliminarlo. En Total toca una categoría para ponerle límite mensual. En Cuentas toca una cuenta para ver su detalle y su saldo por movimiento; el botón ⋯ abre sus opciones y "Gestionar cuentas" permite crear, editar, ocultar y eliminar cuentas. En Estad. ves el pastel del mes y la comparativa con el mes anterior. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
 
   html += '<div class="card"><button class="btn danger" type="button" onclick="logout()">Cerrar sesión</button></div>';
   $('moreContent').innerHTML = html;
@@ -805,22 +1177,42 @@ function refreshCategorySelect() {
     } else if (t) sel.value = t.category;
   }
 }
+/* Candidatas del formulario (punto 2): las ocultas nunca aparecen.
+   Ingreso: solo cuentas que pueden recibir ingresos (sin tarjetas de crédito,
+   que son pasivos). Gasto: todas las visibles. Transferencia: se filtra en
+   refreshTransferSelects (De = todas; A = todas menos la de De). */
+function formAccountCandidates() {
+  var all = Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); });
+  if (formKind === 'income') return all.filter(function (kv) { return kv[1].type !== 'credit'; });
+  return all;
+}
 function renderAccountGrid() {
   var grid = $('fAccountGrid');
-  var accs = Object.entries(curAccounts());
-  if (!accs.length) { grid.innerHTML = '<p class="muted">Primero crea una cuenta en la pestaña Cuentas.</p>'; return; }
-  if (!formAccountId || !curAccounts()[formAccountId]) formAccountId = accs[0][0];
+  var accs = formAccountCandidates();
+  var bals = balances();
+  if (!accs.length) {
+    grid.innerHTML = '<p class="muted">No hay cuentas disponibles para este tipo de movimiento.</p>';
+    formAccountId = null;
+    return;
+  }
+  /* Si la cuenta elegida dejó de ser válida con el nuevo filtro, se limpia. */
+  if (!formAccountId || !accs.some(function (kv) { return kv[0] === formAccountId; })) formAccountId = accs[0][0];
   grid.innerHTML = accs.map(function (kv) {
-    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + esc(kv[0]) + '\')">' + esc(kv[1].name) + '</button>';
+    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + esc(kv[0]) + '\')">' +
+      '<span class="accgrid-name">' + esc(kv[1].name) + '</span><span class="accgrid-bal">' + fmt(bals[kv[0]] || 0) + '</span></button>';
   }).join('');
 }
 function pickFormAccount(id) { formAccountId = id; renderAccountGrid(); }
 function refreshTransferSelects() {
-  var accs = Object.entries(curAccounts());
-  var opts = accs.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
-  $('fFrom').innerHTML = opts;
-  $('fTo').innerHTML = opts;
-  if (accs.length > 1) $('fTo').value = accs[1][0];
+  var visible = Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); });
+  var prevFrom = $('fFrom').value, prevTo = $('fTo').value;
+  var from = visible.some(function (kv) { return kv[0] === prevFrom; }) ? prevFrom : (visible[0] && visible[0][0]);
+  var toCands = visible.filter(function (kv) { return kv[0] !== from; });
+  var to = toCands.some(function (kv) { return kv[0] === prevTo; }) ? prevTo : (toCands[0] && toCands[0][0]);
+  $('fFrom').innerHTML = visible.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
+  if (from) $('fFrom').value = from;
+  $('fTo').innerHTML = toCands.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
+  if (to) $('fTo').value = to;
 }
 function onCategoryChange() {
   $('fNewCategory').classList.toggle('hidden', $('fCategory').value !== '__new__');
@@ -850,6 +1242,21 @@ function chosenCategory() {
   if ($('fCategory').value === '__new__') return ($('fNewCategory').value || '').trim() || 'General';
   return $('fCategory').value || 'General';
 }
+/* Aviso de posible duplicado (extra 3): mismo día, misma cuenta, mismo importe
+   y misma categoría. Solo avisa, no bloquea. En transferencias se comprueba
+   la pata de salida (categoría "Transferencia"). */
+function isDuplicateTx(kind, date, accountId, amount, category) {
+  var day = dateOnly(date);
+  var cents = Math.round((+amount || 0) * 100);
+  return Object.values(curTransactions()).some(function (t) {
+    if (dateOnly(t.date) !== day) return false;
+    if (t.accountId !== accountId) return false;
+    if (Math.round((+t.amount || 0) * 100) !== cents) return false;
+    if ((t.category || '') !== (category || '')) return false;
+    if (kind === 'transfer') return t.type === 'transfer_out';
+    return t.type === (kind === 'income' ? 'income' : 'expense');
+  });
+}
 async function saveForm(keepOpen) {
   var amount = parseFloat(String($('fAmount').value).replace(',', '.'));
   if (isNaN(amount) || amount <= 0) { $('formMsg').textContent = 'Escribe un importe mayor que cero.'; return; }
@@ -866,6 +1273,14 @@ async function saveForm(keepOpen) {
     createdAt: Date.now()
   };
   if (photoDataUrl) common.photoDataUrl = photoDataUrl;
+  /* Solo al crear (no al editar): avisar si ya existe uno igual hoy. */
+  if (!formEditId && !formEditTransferId) {
+    var dupAccount = formKind === 'transfer' ? $('fFrom').value : formAccountId;
+    var dupCat = chosenCategory();
+    if (isDuplicateTx(formKind, date, dupAccount, common.amount, dupCat)) {
+      if (!confirm('Ya existe un movimiento igual hoy (misma cuenta, importe y categoría). ¿Guardar de todos modos?')) return;
+    }
+  }
   try {
     if (formKind === 'transfer') {
       var fromId = $('fFrom').value, toId = $('fTo').value;
@@ -1131,7 +1546,7 @@ function wireUp() {
   $('btnEmail').addEventListener('click', loginEmail);
   $('btnRegister').addEventListener('click', registerEmail);
   $('btnReset').addEventListener('click', resetPassword);
-  $('walletSelect').addEventListener('change', function (e) { currentWalletId = e.target.value; render(); });
+  $('walletSelect').addEventListener('change', function (e) { currentWalletId = e.target.value; accountsView = 'list'; detailAccId = null; openAccMenuId = null; render(); });
   $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
   $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   $('statsPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
@@ -1151,6 +1566,21 @@ function wireUp() {
   $('btnSave').addEventListener('click', function () { saveForm(false); });
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
   $('btnCancelForm').addEventListener('click', closeForm);
+  $('btnCloseForm').addEventListener('click', closeForm);
+  $('fFrom').addEventListener('change', refreshTransferSelects);
+  $('transSearch').addEventListener('input', function (e) { transSearchQuery = e.target.value; renderTrans(); });
+  $('btnCloseAccEdit').addEventListener('click', closeAccEdit);
+  $('btnSaveAccEdit').addEventListener('click', saveAccountEdit);
+  $('btnDeleteAccEdit').addEventListener('click', function () {
+    if (!editingAccId) return;
+    if (countAccountTxs(editingAccId) > 0) { deleteAccount(editingAccId); return; } /* avisa y no borra; el modal queda abierto */
+    deleteAccount(editingAccId);
+    closeAccEdit();
+  });
+  /* Cerrar el menú ⋯ de cuenta al tocar fuera de él. */
+  document.addEventListener('click', function (e) {
+    if (openAccMenuId && !e.target.closest('.accmenu-wrap')) closeAccMenu();
+  });
   $('btnDeleteTx').addEventListener('click', deleteCurrentTx);
   $('importFile').addEventListener('change', onImportFile);
   $('btnConfirmImport').addEventListener('click', confirmImport);

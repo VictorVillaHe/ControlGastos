@@ -246,3 +246,98 @@ body.dark .configwarn { background: #3d2f00; color: #ffe082; border-color: #6655
 
 .searchbar { width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text); margin-bottom: 12px; }
 pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; max-height: 260px; overflow-y: auto; }
+
+/* ===== Ronda dic 2026 ===== */
+
+/* 1. Encabezado fijo del modal del formulario */
+.modal-head {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 10px;
+  background: var(--bg);
+  margin: -16px -14px 12px; padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-head h2 { margin: 0; flex: 1; }
+.backbtn { background: none; border: none; color: var(--income); font-size: 14px; font-weight: 700; padding: 6px 0; white-space: nowrap; }
+.pencil { background: var(--card); border: 1px solid var(--border); color: var(--text); border-radius: 8px; font-size: 18px; padding: 6px 10px; }
+
+/* 3. Grupos de cuentas grandes y distinguibles */
+.acchead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.acchead h2 { margin: 0; flex: 1; font-size: 20px; }
+.acchead-btns { display: flex; gap: 6px; }
+.accgroup-head {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card); border: 1px solid var(--border); border-left: 5px solid var(--accent);
+  border-radius: 10px; padding: 12px; margin: 16px 0 8px;
+}
+.accgroup-ic { font-size: 24px; }
+.accgroup-name { font-size: 17px; font-weight: 700; flex: 1; }
+.accgroup-meta { font-size: 12px; color: var(--muted); }
+.accgroup-total { font-size: 16px; white-space: nowrap; }
+.accgroup-rows { display: block; }
+
+/* 4. Menú ⋯ por cuenta */
+.accrow { cursor: pointer; position: relative; }
+.accrow .accinfo { flex: 1; min-width: 0; }
+.accmenu-wrap { position: relative; flex-shrink: 0; }
+.kebab {
+  background: var(--card); border: 1px solid var(--border); color: var(--text);
+  border-radius: 8px; font-size: 20px; line-height: 1; padding: 6px 10px;
+}
+.accmenu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.25); min-width: 180px; overflow: hidden;
+}
+.accmenu button {
+  display: block; width: 100%; text-align: left; background: none; border: none;
+  color: var(--text); padding: 11px 14px; font-size: 14px; border-bottom: 1px solid var(--border);
+}
+.accmenu button:last-child { border-bottom: none; }
+.accmenu button.danger-item { color: var(--expense); font-weight: 700; }
+
+/* 6. Editar cuenta / gestión */
+.checkrow { display: flex; align-items: center; justify-content: space-between; }
+.checkrow label { margin-bottom: 0; color: var(--text); font-size: 15px; }
+.checkrow input { width: auto; }
+.badge-hidden {
+  background: var(--accent); color: #fff; font-size: 11px; font-weight: 700;
+  border-radius: 6px; padding: 2px 6px; vertical-align: middle;
+}
+.manage-row { flex-wrap: wrap; }
+.manage-btns { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; margin-top: 8px; }
+.manage-btns .btn { margin-bottom: 0; }
+.btn.small { width: auto; display: inline-block; padding: 8px 12px; font-size: 13px; margin-bottom: 0; }
+
+/* 2 + extra 2. Saldo en la rejilla de cuentas del formulario */
+.accgrid button { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.accgrid-name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.accgrid-bal { font-size: 11px; color: var(--muted); }
+
+/* 5. Detalle de cuenta: saldo resultante por fila */
+.amtcol { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.runbal { font-size: 11px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+
+/* Extra 4. Comparativa con el mes anterior */
+.cmp-row { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.cmp-row:last-of-type { border-bottom: none; }
+.cmp-row span:last-child { white-space: nowrap; }
+
+/* 9. Escritorio (el móvil queda igual) */
+@media (min-width: 900px) {
+  .page { max-width: 1100px; }
+  .bottomnav { max-width: 1100px; }
+  .topbar { padding: 12px 20px; }
+  .topbar h1 { display: inline-block; margin: 0 16px 0 0; vertical-align: middle; }
+  .topbar .row { display: inline-flex; width: 420px; vertical-align: middle; }
+  .accgroup-rows { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .accgroup-rows .accrow { margin-bottom: 0; }
+  .modal-back { align-items: center; }
+  .modal { max-width: 640px; border-radius: 16px; max-height: 88vh; }
+  #statsContent { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
+  #statsContent .card { margin-bottom: 0; }
+  .summary { gap: 12px; }
+}
+@media (min-width: 1200px) {
+  .accgroup-rows { grid-template-columns: repeat(3, 1fr); }
+}

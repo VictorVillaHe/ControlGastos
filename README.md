@@ -118,6 +118,125 @@ Saldos que debe reproducir la importación (verificados contra el Excel real):
 | Cetes Bonos | 112.99 |
 | Nu | 0.00 |
 
+## Ronda de mejoras (3 dic 2026, sin subir a GitHub aún)
+
+Sin cambios incompatibles al modelo de datos. Campos nuevos de cuenta
+(`includeInTotal`, `visible`, `description`, todos con defecto
+true/true/'') y las cuentas viejas sin ellos se tratan como true/true/''.
+El saldo siempre se sigue calculando por suma de movimientos.
+
+1. **Modal "Nuevo movimiento" con encabezado fijo**: título + botón
+   ← Volver en `position: sticky` (`.modal-head`), siempre visible al
+   hacer scroll. El flujo de guardar no cambió.
+2. **Filtro de cuentas según el tipo de movimiento** (criterio decidido):
+   Ingreso = solo cuentas que pueden recibir ingresos, es decir, todas
+   las visibles EXCEPTO tarjetas de crédito (son pasivos; un ingreso ahí
+   no tiene sentido). Gasto = todas las visibles. Transferencia: "De" =
+   todas las visibles, "A" = todas las visibles excepto la elegida en
+   "De" (se actualiza al cambiar "De"). Las cuentas ocultas
+   (`visible=false`) nunca aparecen en ningún selector. La rejilla se
+   re-renderiza al cambiar de tipo; si la cuenta elegida deja de ser
+   válida, se limpia la selección (vuelve a la primera válida).
+3. **Vista Cuentas, grupos visibles**: encabezado por grupo con icono +
+   nombre + total del grupo + número de cuentas, con fondo propio y borde
+   de acento (colores existentes). El total del grupo respeta "Incluir en
+   el Total".
+4. **"Modificar saldo" fuera de las tarjetas**: cada tarjeta tiene un
+   botón ⋯ que abre un menú (Ver detalle, Editar, Modificar saldo
+   —reutiliza `adjustBalance()`—, Ocultar/Mostrar, Eliminar). Se cierra al
+   tocar fuera o al elegir una opción.
+5. **Detalle/extracto por cuenta**: al tocar una tarjeta se abre el
+   detalle con ← Volver, nombre, pestañas Diario/Mensual/Anual, resumen
+   del periodo (Depósito/Retiro/Balance/Saldo) y lista de movimientos con
+   el saldo resultante de cada fila (acumulado cronológico desde todo el
+   historial; la lista se muestra de más reciente a más antigua). Las
+   transferencias se muestran como "Cuenta A → Cuenta B", monto azul si
+   entra y rojo si sale. Diario agrupa por día dentro del mes elegido;
+   Mensual y Anual son agregados por mes/año que al tocarlos llevan al
+   Diario de ese mes.
+6. **Editar cuenta** (lápiz ✎ en el detalle y en Gestionar cuentas):
+   Tipo, Nombre, Dinero inicial (= saldo actual calculado; al guardar,
+   si difiere se registra un ajuste "Modificar saldo" por la diferencia,
+   sin guardar un campo `initialBalance` separado), Descripción,
+   interruptor "Incluir en el Total", interruptor "Mostrar/Ocultar",
+   Guardar y papelera. "Incluir en el Total" afecta de verdad los
+   totales: `sums()` y los resúmenes de Transacciones, calendario,
+   mensual, presupuestos, Estadísticas y totales de grupo filtran las
+   cuentas excluidas; el saldo individual se sigue mostrando en su
+   tarjeta y en su detalle. `visible=false` oculta la cuenta de Cuentas,
+   selectores y detalle; sigue visible en Gestionar cuentas con el
+   distintivo "Oculta". Eliminar pide confirmación y NO se permite si la
+   cuenta tiene movimientos (avisa cuántos); solo se elimina con
+   0 movimientos.
+7. **Descargar Excel** (`buildExportRows()`, comprobable): exactamente
+   los 12 encabezados del archivo original, en ese orden:
+   `Según un período, Cuentas, Categoría, Subcategorías, Nota, MXN,
+   Ingreso/Gasto, Etiqueta, Descripción, Importe, Moneda, Cuentas`.
+   Filas de más reciente a más antigua; fecha `YYYY-MM-DD HH:MM:SS`
+   (00:00:00 si solo hay fecha); columnas 6, 10 y 12 con el mismo
+   importe; columna 7: Ingreso / Gastos / Dinero ingresado / Dinero
+   gastado; las transferencias salen como dos filas (una por lado);
+   "Modificar saldo" conserva su categoría y tipo. Botones en Más →
+   Respaldo y en el encabezado de Cuentas. Exporta la cartera
+   seleccionada, todos los movimientos. Archivo `ControlGastos.xlsx`
+   (SheetJS, ya cargado por CDN para la importación).
+8. **Gestionar cuentas**: se quitó la tarjeta grande "Nueva cuenta" de
+   Cuentas. Botón discreto "Gestionar cuentas" en el encabezado abre la
+   pantalla con TODAS las cuentas (incluidas las ocultas, con distintivo
+   "Oculta"), cada fila con Editar / Ocultar-Mostrar / Eliminar (mismas
+   reglas del punto 6) y al final el "Crear cuenta" (mismo formulario
+   Nombre + Tipo, reutiliza `createAccount()`).
+9. **Responsive de escritorio** (reglas añadidas al final de
+   `styles.css`, el móvil no cambia): a partir de 900 px el contenido se
+   centra con max-width 1100 px, la rejilla de cuentas es de 2 columnas
+   (3 a partir de 1200 px), el modal va centrado con max-width 640 px y
+   Estadísticas se muestra en dos columnas.
+
+### Extras (misma ronda, pedidos por Victor)
+
+- **E1. Editar y eliminar movimientos**: tocar un movimiento en Diario o
+  en el detalle de cuenta abre el mismo formulario prellenado; al
+  eliminar pide confirmación. Transferencia: editar/eliminar mueve o
+  borra las dos patas juntas (mismo `transferId`). Si el movimiento
+  tiene `generatedKey` (recurrente), al editar solo cambia esa instancia:
+  `saveForm()` conserva `generatedKey` y no toca la plantilla.
+- **E2. Saldo en el selector de cuentas**: la rejilla del formulario
+  muestra el saldo actual debajo de cada nombre (reutiliza `balances()`),
+  solo para las cuentas visibles y filtradas por el punto 2.
+- **E3. Aviso de posible duplicado**: al guardar un movimiento NUEVO (no
+  al editar), si ya existe otro el mismo día con misma cuenta, mismo
+  importe y misma categoría, pregunta con `confirm()` si guardar de todos
+  modos; si dice que no, no se guarda. En transferencias se comprueba la
+  pata de salida. Solo avisa, no bloquea.
+- **E4. Comparativa en Estadísticas**: debajo del pastel, mes actual vs
+  mes anterior (ingresos, gastos y balance) con diferencia en $ y %,
+  flecha ▲/▼ y color. Respeta "Incluir en el Total" (usa `sums()`).
+- **E5. Búsqueda rápida en Transacciones**: campo en la parte superior de
+  la vista que filtra la lista del Diario por descripción, categoría,
+  cuenta o nota; insensible a mayúsculas y acentos. Funciona junto con
+  el selector de mes. Calendario, Mensual y Total ignoran el filtro (los
+  resúmenes del mes tampoco se filtran); la vista Nota conserva su propio
+  buscador.
+
+### Verificación de esta ronda
+
+- `node --check app.js` y `node --check sw.js`: OK.
+- Render con jsdom (`/tmp/cg-test2`, reinstalado): la pantalla principal
+  carga sin errores JS no capturados (el aviso de Firebase es limitación
+  de jsdom: no ejecuta el `import()` dinámico ni carga
+  `firebase-config.js`, así que muestra "Falta configurar Firebase").
+- Prueba de `buildExportRows()` con datos de ejemplo (ingreso, gasto,
+  transferencia de dos lados, ajuste "Modificar saldo"): encabezados
+  EXACTAMENTE los 12 en ese orden; columnas 6, 10 y 12 con el mismo
+  importe en todas las filas; transferencia en 2 filas; ajuste conserva
+  categoría y tipo; fecha `YYYY-MM-DD 00:00:00`; moneda MXN.
+- Prueba de `isDuplicateTx()` con datos de ejemplo: detecta el duplicado
+  exacto y no se dispara si cambia el importe, el día o (en
+  transferencias) si no es la pata de salida.
+- La comparativa (E4) se verificó por revisión de código (usa
+  `monthTxsFor(shiftMonth(currentMonth, -1))` + `sums()` filtrado); no se
+  ejecutó con datos reales en Firebase.
+
 ## Notas
 
 - Sin librerías externas salvo Firebase (gstatic) y SheetJS (CDN, solo al
