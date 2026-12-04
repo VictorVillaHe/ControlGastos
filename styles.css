@@ -393,10 +393,6 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 .collapse-chev { font-size: 18px; color: var(--muted); }
 .accgroup-rows.collapsed { display: none; }
 
-/* 4. Línea de último movimiento en cada tarjeta de cuenta. */
-.lasttx { display: block; margin-top: 2px; }
-.lasttx b { font-weight: 700; }
-
 /* 5. Detalle de un día del Calendario como bottom sheet. */
 .sheet-back {
   position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60;

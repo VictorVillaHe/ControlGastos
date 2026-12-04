@@ -383,7 +383,23 @@ async function generateRecurring() {
 function setLoggedIn(on) {
   $('loginScreen').classList.toggle('hidden', on);
   $('appScreen').classList.toggle('hidden', !on);
-  if (on) render();
+  /* Ronda dic 2026 (v6): al entrar, sincronizar la visibilidad de las
+     secciones y el resaltado del menú con currentTab. El HTML estático
+     puede quedar desincronizado (eso pasó con Trans./Cuentas en v5) y
+     render() solo pinta el contenido de la sección activa, así que sin
+     esto el contenido de Cuentas se pintaba dentro de una sección oculta. */
+  if (on) { syncTabVisibility(); render(); }
+}
+/* Solo visibilidad de secciones + resaltado del menú, según currentTab.
+   Es el cuerpo de showTab sin resetSectionHome: no resetea la vista de
+   ninguna sección, solo pone el DOM en sincronía con el estado JS. */
+function syncTabVisibility() {
+  ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
+    $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== currentTab);
+  });
+  document.querySelectorAll('.bottomnav button').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-tab') === currentTab);
+  });
 }
 function renderWalletSelect() {
   var sel = $('walletSelect');
@@ -410,12 +426,7 @@ function resetSectionHome(tab) {
 function showTab(tab) {
   if (tab === currentTab) resetSectionHome(tab);
   else { currentTab = tab; if (calDay) closeDayDetail(); }
-  ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
-    $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== currentTab);
-  });
-  document.querySelectorAll('.bottomnav button').forEach(function (b) {
-    b.classList.toggle('active', b.getAttribute('data-tab') === tab);
-  });
+  syncTabVisibility();
   render();
 }
 function render() {
@@ -851,36 +862,6 @@ function accMenuHTML(id, a) {
     '</div>';
 }
 function toggleAccGroup(t) { collapsedGroups[t] = !collapsedGroups[t]; renderAccounts(); }
-/* Último movimiento de una cuenta (ronda dic 2026 v5): el más reciente por
-   fecha; si hay varios el mismo día, desempata por orden de creación. */
-function lastTxForAccount(id) {
-  var best = null;
-  Object.entries(curTransactions()).forEach(function (kv) {
-    var t = kv[1];
-    if (t.accountId !== id) return;
-    if (!best) { best = { ...t, _id: kv[0] }; return; }
-    var bd = String(best.date || ''), td = String(t.date || '');
-    if (td > bd || (td === bd && (t.createdAt || 0) > (best.createdAt || 0))) best = { ...t, _id: kv[0] };
-  });
-  return best;
-}
-function lastTxLineHTML(a) {
-  var t = lastTxForAccount(a._id);
-  if (!t) return '<span class="sub lasttx">Sin movimientos</span>';
-  var label;
-  if (isTransfer(t)) {
-    /* Texto "Origen → Destino", mismo formato que el Diario. */
-    var cp = transferCounterpart(t);
-    var from = t.type === 'transfer_out' ? a.name : (cp ? accountName(cp.accountId) : '¿?');
-    var to = t.type === 'transfer_out' ? (cp ? accountName(cp.accountId) : '¿?') : a.name;
-    label = esc(from) + ' → ' + esc(to);
-  } else {
-    label = esc(t.category || 'General') + (t.description ? ' · ' + esc(t.description) : '');
-  }
-  var isIn = t.type === 'income' || t.type === 'transfer_in';
-  return '<span class="sub lasttx">' + esc(shortDate(t.date)) + ' · ' + label +
-    ' <b class="' + (isIn ? 'pos' : 'neg') + '">' + (isIn ? '+' : '−') + fmt(t.amount) + '</b></span>';
-}
 function renderAccountsList() {
   var bals = balances();
   var accs = curAccounts();
@@ -895,6 +876,25 @@ function renderAccountsList() {
     '<button class="btn small ghost" type="button" onclick="showManageAccounts()">Gestionar cuentas</button>' +
     '</div></div>';
   html += '<p class="small">Los saldos de tarjetas son una aproximación; verificar en el teléfono.</p>';
+  /* Resumen Capital / A deber / Balance (ronda dic 2026 v6, como la app
+     original de Victor): solo cuentas visibles en esta lista y con
+     "Incluir en el Total". Capital = saldos de las cuentas que NO son
+     tarjeta de crédito; A deber = deudas de tarjetas (positivo,
+     max(0, -saldo) por tarjeta); Balance = Capital − A deber. */
+  var cap = 0, owe = 0;
+  Object.keys(grouped).forEach(function (t) {
+    grouped[t].forEach(function (a) {
+      if (!accIncluded(a)) return;
+      var b = bals[a._id] || 0;
+      if (t === 'credit') owe += (b < 0 ? -b : 0);
+      else cap += b;
+    });
+  });
+  html += '<div class="summary">' +
+    '<div class="box"><span>Capital</span><b class="pos">' + fmt(cap) + '</b></div>' +
+    '<div class="box"><span>A deber</span><b class="neg">' + fmt(owe) + '</b></div>' +
+    '<div class="box"><span>Balance</span><b>' + fmt(cap - owe) + '</b></div>' +
+    '</div>';
   var types = Object.keys(grouped).sort();
   if (!types.length) html += '<div class="card muted">Aún no tienes cuentas visibles. Crea una en "Gestionar cuentas" o importa tu Excel.</div>';
   types.forEach(function (t) {
@@ -922,13 +922,11 @@ function renderAccountsList() {
     list.forEach(function (a) {
       var bal = bals[a._id] || 0;
       /* Tarjeta de crédito: UNA sola cifra, "Saldo a pagar: $ X" en rojo
-         (positivo); sin el saldo negativo aparte (ronda dic 2026, punto 3).
-         Todas las cuentas muestran además su último movimiento. */
+         (positivo); sin el saldo negativo aparte (ronda dic 2026, punto 3). */
       var balHTML = t === 'credit'
         ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
         : '<div class="bal">' + fmt(bal) + '</div>';
       html += '<div class="accrow" onclick="openAccountDetail(\'' + esc(a._id) + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
-        lastTxLineHTML(a) +
         (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
         balHTML +
         '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + esc(a._id) + '\')">⋯</button>' +
