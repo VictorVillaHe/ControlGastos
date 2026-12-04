@@ -341,3 +341,10 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 @media (min-width: 1200px) {
   .accgroup-rows { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* Aviso de nueva versión (lo muestra la app cuando el Service Worker nuevo toma el control) */
+.update-banner { position: fixed; left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 9999; display: flex; gap: 10px; align-items: center; justify-content: space-between; background: #222; color: #fff; border-radius: 12px; padding: 12px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.3); font-size: 15px; }
+.update-banner button { background: #e8491d; color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+@media (min-width: 900px) {
+  .update-banner { left: 50%; right: auto; transform: translateX(-50%); min-width: 420px; }
+}

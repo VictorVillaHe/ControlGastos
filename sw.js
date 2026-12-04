@@ -1,5 +1,9 @@
-/* ControlGastos — Service Worker (caché básica para uso offline/PWA) */
-var CACHE_NAME = 'controlgastos-v1';
+/* ControlGastos — Service Worker (caché básica para uso offline/PWA).
+   IMPORTANTE: el nombre del caché es la versión de la app. Hay que subirlo
+   en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
+   detecta la actualización y los dispositivos que ya abrieron la app se
+   quedan para siempre con la versión vieja en caché (eso pasó con v2). */
+var CACHE_NAME = 'controlgastos-v3';
 var ASSETS = [
   './',
   './index.html',
@@ -23,6 +27,10 @@ self.addEventListener('activate', function (event) {
     })
   );
   self.clients.claim();
+});
+
+self.addEventListener('message', function (event) {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('fetch', function (event) {

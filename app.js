@@ -1585,8 +1585,32 @@ function wireUp() {
   $('importFile').addEventListener('change', onImportFile);
   $('btnConfirmImport').addEventListener('click', confirmImport);
   $('btnCancelImport').addEventListener('click', closeImport);
+/* Aviso de actualización: cuando se publica una versión nueva, el SW nuevo
+   se activa solo y la app muestra un aviso para recargar. Antes el caché
+   viejo podía quedarse para siempre porque sw.js no cambiaba y el navegador
+   no detectaba la actualización (eso pasó con v2). */
+function showUpdateBanner() {
+  if (document.getElementById('updateBanner')) return;
+  var b = document.createElement('div');
+  b.id = 'updateBanner';
+  b.className = 'update-banner';
+  b.innerHTML = '<span>Hay una nueva versión de ControlGastos.</span><button type="button">Actualizar ahora</button>';
+  b.querySelector('button').addEventListener('click', function () { location.reload(); });
+  document.body.appendChild(b);
+}
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(function (e) { console.warn('SW no registrado:', e); });
+    navigator.serviceWorker.register('./sw.js').then(function (reg) {
+      reg.update();
+      reg.addEventListener('updatefound', function () {
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', function () {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner();
+        });
+      });
+      setInterval(function () { reg.update(); }, 60 * 60 * 1000);
+    }).catch(function (e) { console.warn('SW no registrado:', e); });
+    navigator.serviceWorker.addEventListener('controllerchange', function () { showUpdateBanner(); });
   }
 }
 wireUp();
