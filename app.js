@@ -10,6 +10,45 @@ function esc(s) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
+/* v16: escape seguro para literales JS con comilla simple dentro de atributos HTML onclick="..." */
+function escJsAttr(s) {
+  return esc(String(s == null ? '' : s)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n'));
+}
+/* v16: parseo robusto de importes (soporta separadores de miles y coma decimal) */
+function parseAmount(raw) {
+  var s = String(raw == null ? '' : raw).trim().replace(/\s+/g, '');
+  if (!s) return NaN;
+  var lastComma = s.lastIndexOf(',');
+  var lastDot = s.lastIndexOf('.');
+  if (lastComma >= 0 && lastDot >= 0) {
+    if (lastComma > lastDot) s = s.replace(/\./g, '').replace(',', '.');
+    else s = s.replace(/,/g, '');
+  } else if (lastComma >= 0) {
+    if (/^-?\d+,\d{1,2}$/.test(s)) s = s.replace(',', '.');
+    else s = s.replace(/,/g, '');
+  }
+  return parseFloat(s);
+}
+/* v16: llaves seguras para budgets en Firebase RTDB (compatible con nombres existentes sin caracteres prohibidos) */
+function encodeBudgetKey(cat) {
+  return String(cat == null ? '' : cat).replace(/[%\.#$\[\]\/]/g, function (ch) {
+    return '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+  });
+}
+function decodeBudgetKey(key) {
+  try { return decodeURIComponent(String(key == null ? '' : key)); } catch (e) { return String(key == null ? '' : key); }
+}
+function getBudgetLimit(cat) {
+  var b = curBudgets();
+  var k = encodeBudgetKey(cat);
+  if (b[k] && typeof b[k].limit === 'number') return b[k].limit;
+  if (b[cat] && typeof b[cat].limit === 'number') return b[cat].limit;
+  return 0;
+}
 function uid() { return 'id' + Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
 function todayISO() {
   var d = new Date();
@@ -37,14 +76,19 @@ function addDaysISO(iso, n) {
   var p = String(iso).split('-'), d = new Date(+p[0], +p[1] - 1, +p[2] + n);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
-function addMonthsISO(iso, n) {
-  var p = String(iso).split('-'), d = new Date(+p[0], +p[1] - 1 + n, +p[2]);
-  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function addMonthsISO(iso, n, anchorDay) {
+  var p = String(iso).split('-');
+  var y = +p[0], m = +p[1] - 1 + n;
+  var origDay = anchorDay ? +anchorDay : +p[2];
+  var target = new Date(y, m, 1);
+  var lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  var day = Math.min(origDay, lastDay);
+  return target.getFullYear() + '-' + String(target.getMonth() + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
 }
-function advanceDate(iso, freq) {
+function advanceDate(iso, freq, anchorDay) {
   if (freq === 'daily') return addDaysISO(iso, 1);
   if (freq === 'weekly') return addDaysISO(iso, 7);
-  return addMonthsISO(iso, 1);
+  return addMonthsISO(iso, 1, anchorDay);
 }
 function signed(tx) {
   if (tx.type === 'income' || tx.type === 'transfer_in') return +tx.amount || 0;
@@ -55,7 +99,7 @@ function isTransfer(tx) { return tx.type === 'transfer_in' || tx.type === 'trans
 /* ---------- Estado ---------- */
 var fbAuth = null, fbDb = null, auth = null, db = null, fbReady = false;
 var currentUser = null, listenersOn = false, recurringDone = false;
-var dataLoaded = { accounts: false, transactions: false, categories: false }; /* instantáneas iniciales recibidas */
+var dataLoaded = { accounts: false, transactions: false, categories: false, recurring: false }; /* instantáneas iniciales recibidas */
 var profile = { name: '', email: '', currency: 'MXN' };
 var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {};
 var categories = {}; /* users/{uid}/categories — gestionadas por el usuario */
@@ -334,7 +378,7 @@ async function ensureUser() {
    su updatedAt no es posterior a la última sincronización completa. */
 var IDB_NAME = 'controlgastos', IDB_VERSION = 1;
 var idb = null, idbReady = false, idbOpenPromise = null;
-var outboxCount = 0, syncing = false, flushing = false, lastSyncAt = 0;
+var outboxCount = 0, syncing = false, flushing = false, flushAgain = false, lastSyncAt = 0;
 var localLoaded = false, memOutbox = [];
 var tombstones = {}; /* 'colección|id' -> fecha de borrado (ms) */
 function idbReq(req) {
@@ -393,8 +437,11 @@ function cleanForStore(obj) {
     if (!map) return;
     Object.values(map).forEach(function (r) { if (r && typeof r === 'object') delete r._id; });
   };
-  if (c.accounts || c.transactions) { strip(c.accounts); strip(c.transactions); }
-  else strip(c);
+  if (c.accounts || c.transactions || c.budgets || c.recurring) {
+    strip(c.accounts); strip(c.transactions); strip(c.budgets); strip(c.recurring);
+  } else {
+    strip(c);
+  }
   return c;
 }
 function stateForColl(collKey) {
@@ -449,13 +496,13 @@ async function loadLocalState() {
     lastSyncAt = (await metaGet('lastSyncAt')) || 0;
     outboxCount = (await idbAllKeys('outbox')).length + memOutbox.length;
     Object.keys(myWallets).forEach(function (wid) {
-      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {} };
+      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
     });
     /* Carteras guardadas de otra sesión que ya no son mías: fuera. */
     Object.keys(walletData).forEach(function (wid) {
       if (!myWallets[wid]) delete walletData[wid];
     });
-    dataLoaded.accounts = true; dataLoaded.transactions = true; dataLoaded.categories = true;
+    dataLoaded.accounts = true; dataLoaded.transactions = true; dataLoaded.categories = true; dataLoaded.recurring = true;
   } catch (e) { console.warn('No se pudo cargar el estado local:', e); }
   localLoaded = true;
   updateSyncUI();
@@ -641,7 +688,7 @@ function dbUpdate(pathOrUpdates, value) {
     var updates = augmentWire(pathOrUpdates, now);
     Object.keys(pathOrUpdates).forEach(function (p) {
       var v = pathOrUpdates[p];
-      applyLocalChange(p, v === null ? 'remove' : 'update', v, affected, true);
+      applyLocalChange(p, v === null ? 'remove' : 'update', v, affected, false);
     });
     entry = { op: 'update', updates: updates, ts: now };
   }
@@ -671,8 +718,9 @@ function sendOp(entry) {
 /* Vacía la cola en orden. Si un envío falla, se para ahí y el resto queda
    encolado para el siguiente intento (al volver la conexión o al abrir). */
 function flushOutbox() {
-  if (flushing || !fbReady || !db || !navigator.onLine) return Promise.resolve();
-  flushing = true; syncing = true; updateSyncUI();
+  if (!fbReady || !db || !navigator.onLine) return Promise.resolve();
+  if (flushing) { flushAgain = true; return Promise.resolve(); }
+  flushing = true; syncing = true; flushAgain = false; updateSyncUI();
   var chain = idbAllKeys('outbox').then(function (keys) {
     keys.sort(function (a, b) { return a - b; });
     var seq = Promise.resolve();
@@ -709,8 +757,12 @@ function flushOutbox() {
     lastSyncAt = Date.now();
     metaPut('lastSyncAt', lastSyncAt);
     updateSyncUI();
+    if (flushAgain) {
+      flushAgain = false;
+      return flushOutbox();
+    }
   }).catch(function (e) {
-    flushing = false; syncing = false;
+    flushing = false; syncing = false; flushAgain = false;
     console.warn('La cola quedó pendiente (se reintenta sola):', e && (e.message || e));
     updateSyncUI();
   });
@@ -732,7 +784,11 @@ function mergeCollection(recColl, localMap, remoteMap) {
   Object.keys(local).forEach(function (id) {
     if (remote[id] !== undefined) return;
     var l = local[id];
-    if (l === null || typeof l !== 'object') { out[id] = l; return; } /* unión */
+    if (l === null || typeof l !== 'object') {
+      /* v16: solo conservar primitivos locales (ej. myWallets) si hay cambios sin sincronizar */
+      if (outboxCount > 0) out[id] = l;
+      return;
+    }
     if (recordUpdatedAt(l) > lastSyncAt) { out[id] = l; return; } /* aún no sincronizado: se conserva */
     /* Falta en remoto y no es más reciente que la última sincronización:
        se considera borrado remoto y se quita localmente. */
@@ -747,13 +803,18 @@ function mergeProfile(remote) {
   return { ...base, ...profile };
 }
 function mergeWallet(wid, remote) {
-  var local = walletData[wid] || { name: '', accounts: {}, transactions: {} };
+  var local = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
+  var members = outboxCount > 0
+    ? { ...(local.members || {}), ...(remote.members || {}) }
+    : { ...(remote.members || {}) };
   var merged = {
     name: remote.name || local.name || 'Cartera conjunta',
     ownerUid: remote.ownerUid || local.ownerUid,
-    members: { ...(local.members || {}), ...(remote.members || {}) },
+    members: members,
     accounts: mergeCollection('wallets/' + wid + '/accounts', local.accounts, remote.accounts),
-    transactions: mergeCollection('wallets/' + wid + '/transactions', local.transactions, remote.transactions)
+    transactions: mergeCollection('wallets/' + wid + '/transactions', local.transactions, remote.transactions),
+    budgets: mergeCollection('wallets/' + wid + '/budgets', local.budgets, remote.budgets),
+    recurring: mergeCollection('wallets/' + wid + '/recurring', local.recurring, remote.recurring)
   };
   if (remote.createdAt) merged.createdAt = remote.createdAt;
   else if (local.createdAt) merged.createdAt = local.createdAt;
@@ -814,7 +875,7 @@ function curAccounts() {
 function curTransactions() {
   return currentWalletId === 'personal' ? transactions : ((walletData[currentWalletId] || {}).transactions || {});
 }
-function curBudgets() { return currentWalletId === 'personal' ? budgets : {}; }
+function curBudgets() { return currentWalletId === 'personal' ? budgets : ((walletData[currentWalletId] || {}).budgets || {}); }
 function accountName(id) {
   var a = curAccounts()[id];
   return a ? a.name : 'Sin cuenta';
@@ -865,14 +926,26 @@ function attachListeners() {
     persistColl(base + '/transactions');
     ensureCategoriesSeeded();
     render();
-    if (!recurringDone) { recurringDone = true; generateRecurring(); }
+    if (dataLoaded.recurring) generateRecurring('personal');
   });
   fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = mergeCollection(base + '/budgets', budgets, s.val() || {}); persistColl(base + '/budgets'); render(); });
   fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = mergeCollection(base + '/categories', categories, s.val() || {}); dataLoaded.categories = true; ensureCategoriesSeeded(); persistColl(base + '/categories'); render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) { recurring = mergeCollection(base + '/recurring', recurring, s.val() || {}); persistColl(base + '/recurring'); });
+  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) {
+    recurring = mergeCollection(base + '/recurring', recurring, s.val() || {});
+    dataLoaded.recurring = true;
+    persistColl(base + '/recurring');
+    if (dataLoaded.transactions) generateRecurring('personal');
+  });
   fbDb.onValue(fbDb.ref(db, base + '/myWallets'), function (s) {
     myWallets = mergeCollection(base + '/myWallets', myWallets, s.val() || {});
     persistColl(base + '/myWallets');
+    Object.keys(walletData).forEach(function (wid) {
+      if (!myWallets[wid]) {
+        delete walletData[wid];
+        delete walletListeners[wid];
+        if (currentWalletId === wid) currentWalletId = 'personal';
+      }
+    });
     Object.keys(myWallets).forEach(attachWalletListener);
     renderWalletSelect(); render();
   });
@@ -880,12 +953,25 @@ function attachListeners() {
 function attachWalletListener(wid) {
   if (walletListeners[wid]) return;
   walletListeners[wid] = true;
-  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {} };
+  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
   fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
-    var d = s.val() || {};
+    var d = s.val();
+    if (!d) return;
     walletData[wid] = mergeWallet(wid, d);
     persistColl('wallets/' + wid);
+    generateRecurring(wid);
     renderWalletSelect(); render();
+  }, function (err) {
+    console.warn('Sin acceso a cartera ' + wid + ':', err && (err.message || err.code || err));
+    if (err && (err.code === 'PERMISSION_DENIED' || /permission_denied/i.test(String(err)))) {
+      delete walletData[wid];
+      delete myWallets[wid];
+      delete walletListeners[wid];
+      if (currentWalletId === wid) currentWalletId = 'personal';
+      idbDelete('collections', 'wallets/' + wid);
+      if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
+      renderWalletSelect(); render();
+    }
   });
 }
 
@@ -949,36 +1035,46 @@ function countCategoryTxs(name, kind) {
 }
 
 /* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
-async function generateRecurring() {
+async function generateRecurring(targetWalletId) {
   if (!currentUser) return; /* v14: corre también sin internet (dbUpdate encola) */
+  var targets = targetWalletId
+    ? [targetWalletId]
+    : ['personal'].concat(Object.keys(myWallets));
   var today = todayISO();
   var updates = {};
   var changed = false;
-  Object.entries(recurring).forEach(function (kv) {
-    var tpl = kv[1]; var tid = kv[0];
-    if (!tpl || !tpl.active || !tpl.nextDate) return;
-    var next = String(tpl.nextDate).slice(0, 10);
-    var guard = 0;
-    while (next <= today && guard < 366) {
-      guard++;
-      var gk = tid + '_' + next;
-      var exists = Object.values(transactions).some(function (t) { return t.generatedKey === gk; });
-      if (!exists) {
-        var id = uid();
-        updates['users/' + currentUser.uid + '/transactions/' + id] = {
-          date: next, accountId: tpl.accountId, category: tpl.category || 'General',
-          subcategory: tpl.subcategory || '', note: tpl.note || '', amount: +tpl.amount || 0,
-          type: tpl.kind, tag: tpl.tag || '', description: tpl.description || '',
-          generatedKey: gk, createdAt: Date.now()
-        };
+  targets.forEach(function (wid) {
+    var isPersonal = wid === 'personal';
+    var recMap = isPersonal ? recurring : ((walletData[wid] || {}).recurring || {});
+    var txMap = isPersonal ? transactions : ((walletData[wid] || {}).transactions || {});
+    var prefix = isPersonal ? 'users/' + currentUser.uid : 'wallets/' + wid;
+    Object.entries(recMap).forEach(function (kv) {
+      var tpl = kv[1]; var tid = kv[0];
+      if (!tpl || !tpl.active || !tpl.nextDate) return;
+      var next = String(tpl.nextDate).slice(0, 10);
+      var anchorDay = tpl.anchorDay || +next.slice(8, 10);
+      var guard = 0;
+      while (next <= today && guard < 366) {
+        guard++;
+        var gk = tid + '_' + next;
+        var exists = Object.values(txMap).some(function (t) { return t && t.generatedKey === gk; });
+        if (!exists) {
+          var id = uid();
+          updates[prefix + '/transactions/' + id] = {
+            date: next, accountId: tpl.accountId, category: tpl.category || 'General',
+            subcategory: tpl.subcategory || '', note: tpl.note || '', amount: +tpl.amount || 0,
+            type: tpl.kind, tag: tpl.tag || '', description: tpl.description || '',
+            generatedKey: gk, createdAt: Date.now()
+          };
+          changed = true;
+        }
+        next = advanceDate(next, tpl.frequency || 'monthly', anchorDay);
+      }
+      if (next !== String(tpl.nextDate).slice(0, 10)) {
+        updates[prefix + '/recurring/' + tid + '/nextDate'] = next;
         changed = true;
       }
-      next = advanceDate(next, tpl.frequency || 'monthly');
-    }
-    if (next !== String(tpl.nextDate).slice(0, 10)) {
-      updates['users/' + currentUser.uid + '/recurring/' + tid + '/nextDate'] = next;
-      changed = true;
-    }
+    });
   });
   if (changed) {
     try { await dbUpdate(updates); } catch (e) { console.warn('No se pudieron generar recurrentes:', e); }
@@ -1125,7 +1221,7 @@ function txRowHTML(t) {
     (t.subcategory ? ' · ' + esc(t.subcategory) : '') +
     (t.note ? ' · ' + esc(t.note) : '');
   var thumb = t.photoDataUrl ? '<img class="thumb" src="' + esc(t.photoDataUrl) + '" alt="">' : '';
-  return '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' + thumb +
+  return '<button type="button" class="txrow" onclick="editTx(\'' + escJsAttr(t._id) + '\')">' + thumb +
     '<span class="cat"><b>' + esc(t.category || 'General') + '</b><span>' + sub + '</span>' +
     (t.description ? '<span>' + esc(t.description) + '</span>' : '') + '</span>' +
     '<span class="amt ' + cls + '">' + amt + '</span></button>';
@@ -1223,7 +1319,8 @@ function dayGroupHTML(day, dayTxs) {
   var shown = new Set();
   /* Encabezado tocable (ronda dic 2026 v7): abre el formulario en modo
      Gasto con la fecha de ese día ya precargada. El "+" lo sugiere. */
-  var html = '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + esc(day) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span><span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
+  var html = '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + escJsAttr(day) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span><span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
+    if (!isRealFlow(t)) return a; /* v16: excluye 'Modificar saldo' igual que sums() y Calendario */
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return a; /* respeta "Incluir en el Total" */
     return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0);
@@ -1232,14 +1329,15 @@ function dayGroupHTML(day, dayTxs) {
     if (isTransfer(t) && t.transferId) {
       if (shown.has(t.transferId)) return;
       shown.add(t.transferId);
-      var pair = dayTxs.find(function (x) { return x.transferId === t.transferId && x._id !== t._id; });
-      if (t.type === 'transfer_out') {
-        var dest = pair ? accountName(pair.accountId) : '¿?';
-        html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
-          '<span class="cat"><b>Transferencia</b><span>' + esc(accountName(t.accountId)) + ' → ' + esc(dest) + '</span></span>' +
-          '<span class="amt">' + fmt(t.amount) + '</span></button>';
-      } else if (!pair) {
-        html += txRowHTML({ ...t, category: 'Transferencia recibida' });
+      var outLeg = dayTxs.find(function (x) { return x.transferId === t.transferId && x.type === 'transfer_out'; });
+      var inLeg = dayTxs.find(function (x) { return x.transferId === t.transferId && x.type === 'transfer_in'; });
+      if (outLeg) {
+        var dest = inLeg ? accountName(inLeg.accountId) : '¿?';
+        html += '<button type="button" class="txrow" onclick="editTx(\'' + escJsAttr(outLeg._id) + '\')">' +
+          '<span class="cat"><b>Transferencia</b><span>' + esc(accountName(outLeg.accountId)) + ' → ' + esc(dest) + '</span></span>' +
+          '<span class="amt">' + fmt(outLeg.amount) + '</span></button>';
+      } else if (inLeg) {
+        html += txRowHTML({ ...inLeg, category: 'Transferencia recibida' });
       }
       return;
     }
@@ -1362,12 +1460,12 @@ function totalHTML(list) {
     if (acc && !accIncluded(acc)) return;
     spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0);
   });
-  var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets())));
+  var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets()).map(decodeBudgetKey)));
   /* Por si hubiera un presupuesto guardado con ese nombre, tampoco sale. */
   cats.delete('Modificar saldo');
   if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Agrega un gasto y luego ponle límite aquí.</p>';
   cats.forEach(function (cat) {
-    var lim = (curBudgets()[cat] || {}).limit || 0;
+    var lim = getBudgetLimit(cat);
     var used = spent[cat] || 0;
     /* Ronda dic 2026 (v13): el % es el real, sin tope en 100 (antes Total
        decía "100% usado" y el detalle de la categoría "160% usado" con los
@@ -1377,7 +1475,7 @@ function totalHTML(list) {
     html += '<div class="budget"><div class="bhead"><span>' + esc(cat) + '</span><span>' + fmt(used) + (lim > 0 ? ' / ' + fmt(lim) : '') + '</span></div>' +
       '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
       (lim > 0 ? '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(used - lim) + '</span>' : '') + '</div>' : '<div class="small">Sin límite</div>') +
-      '<button class="linkbtn" type="button" onclick="editBudget(\'' + esc(cat.replace(/'/g, "\\'")) + '\')">Cambiar límite</button></div>';
+      '<button class="linkbtn" type="button" onclick="editBudget(\'' + escJsAttr(cat) + '\')">Cambiar límite</button></div>';
   });
   return html + '</div>';
 }
@@ -1387,12 +1485,12 @@ function noteHTML(list) {
     if (!q) return true;
     return [t.note, t.tag, t.description, t.category, t.subcategory].join(' ').toLowerCase().indexOf(q) >= 0;
   });
-  var html = '<input class="searchbar" type="search" placeholder="Buscar por nota, etiqueta o descripción..." value="' + esc(searchQuery) + '" oninput="onSearch(this.value)">';
+  var html = '<input id="noteSearch" class="searchbar" type="search" placeholder="Buscar por nota, etiqueta o descripción..." value="' + esc(searchQuery) + '" oninput="onSearch(this.value)">';
   if (!filtered.length) html += '<div class="card muted">Sin resultados para esta búsqueda.</div>';
   filtered.forEach(function (t) { html += txRowHTML(t); });
   return html;
 }
-function onSearch(v) { searchQuery = v; renderTrans(); var inp = document.querySelector('.searchbar'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } }
+function onSearch(v) { searchQuery = v; renderTrans(); var inp = $('noteSearch'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } }
 
 /* ---------- Estadísticas (pastel SVG sin librerías) ---------- */
 var PIE_COLORS = ['#1976d2', '#e64a19', '#43a047', '#fdd835', '#8e24aa', '#00897b', '#fb8c00', '#5e35b1', '#7cb342', '#d81b60', '#00acc1', '#6d4c41'];
@@ -1404,13 +1502,18 @@ function pieSVG(entries, kind) {
   var cx = 80, cy = 80, r = 70, start = -Math.PI / 2, paths = '';
   entries.forEach(function (e, i) {
     var frac = e.value / total;
+    var fill = PIE_COLORS[i % PIE_COLORS.length];
+    var clickAttr = ' style="cursor:pointer" onclick="openCatDetail(\'' + escJsAttr(e.name) + '\', \'' + escJsAttr(kind) + '\')"';
+    if (frac >= 0.9999) {
+      paths += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + fill + '"' + clickAttr + '/>';
+      return;
+    }
     var end = start + frac * Math.PI * 2;
     var x1 = cx + r * Math.cos(start), y1 = cy + r * Math.sin(start);
     var x2 = cx + r * Math.cos(end), y2 = cy + r * Math.sin(end);
     var large = frac > 0.5 ? 1 : 0;
     paths += '<path d="M ' + cx + ' ' + cy + ' L ' + x1.toFixed(2) + ' ' + y1.toFixed(2) +
-      ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z" fill="' + PIE_COLORS[i % PIE_COLORS.length] + '"' +
-      ' style="cursor:pointer" onclick="openCatDetail(\'' + esc(String(e.name).replace(/'/g, "\\'")) + '\', \'' + kind + '\')"/>';
+      ' A ' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2.toFixed(2) + ' ' + y2.toFixed(2) + ' Z" fill="' + fill + '"' + clickAttr + '/>';
     start = end;
   });
   return '<svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="Gráfico circular">' + paths + '</svg>';
@@ -1555,7 +1658,7 @@ function topExpensesHTML(list) {
   if (!top.length) return '<div class="card"><h3>Top 5 gastos del periodo</h3><p class="muted">Sin gastos en este periodo.</p></div>';
   var html = '<div class="card"><h3>Top 5 gastos del periodo</h3>';
   top.forEach(function (t, i) {
-    html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+    html += '<button type="button" class="txrow" onclick="editTx(\'' + escJsAttr(t._id) + '\')">' +
       '<span class="cat"><b>' + (i + 1) + '. ' + esc(t.description || t.category || 'General') + '</b>' +
       '<span>' + esc(t.category || 'General') + ' · ' + esc(shortDate(dateOnly(t.date))) + ' · ' + esc(accountName(t.accountId)) + '</span></span>' +
       '<span class="amt expense">' + fmt(t.amount) + '</span></button>';
@@ -1608,7 +1711,7 @@ function repeatedExpensesHTML(list) {
      movimientos individuales (openRepDetail). */
   var html = '<div class="card"><h3>Gastos que se repiten</h3><p class="small">Misma descripción 2 o más veces en el periodo (sin descripción, misma categoría e importe). Toca un grupo para ver sus movimientos.</p>';
   arr.forEach(function (g) {
-    html += '<button type="button" class="txrow" onclick="openRepDetail(\'' + esc(encodeURIComponent(g.key)) + '\')">' +
+    html += '<button type="button" class="txrow" onclick="openRepDetail(\'' + escJsAttr(encodeURIComponent(g.key)) + '\')">' +
       '<span class="cat"><b>' + esc(g.label) + '</b>' +
       '<span>' + g.count + (g.count === 1 ? ' vez' : ' veces') + ' en el periodo · último: ' + esc(shortDate(dateOnly(g.latest.date))) + '</span></span>' +
       '<span class="amt expense">' + fmt(g.total) + '</span></button>';
@@ -1684,6 +1787,8 @@ function netWorthHistory() {
     var bals = {};
     var estimated = false;
     Object.keys(curAccounts()).forEach(function (id) {
+      var a = curAccounts()[id];
+      if (!accVisible(a) || !accIncluded(a)) return;
       var after = 0;
       allTxs.forEach(function (t) {
         if (t.accountId !== id) return;
@@ -1798,7 +1903,7 @@ function renderStats() {
     var total = entries.reduce(function (a, e) { return a + e.value; }, 0);
     var html = '<div class="card"><h3>' + title + ' — ' + fmt(total) + '</h3><div class="pie-wrap">' + pieSVG(entries, kind) + '<ul class="legend">';
     entries.forEach(function (e, i) {
-      html += '<li><button type="button" class="catrow" onclick="openCatDetail(\'' + esc(String(e.name).replace(/'/g, "\\'")) + '\', \'' + kind + '\')">' +
+      html += '<li><button type="button" class="catrow" onclick="openCatDetail(\'' + escJsAttr(e.name) + '\', \'' + escJsAttr(kind) + '\')">' +
         '<span><span class="dot" style="background:' + PIE_COLORS[i % PIE_COLORS.length] + '"></span>' + esc(e.name) + '</span><b class="' + cls + '">' + fmt(e.value) + '</b></button></li>';
     });
     return html + '</ul></div></div>';
@@ -1813,7 +1918,7 @@ function renderStats() {
 function comparisonHTML(cur, prev, prevLabel) {
   function row(label, c, p, goodWhenUp) {
     var diff = c - p;
-    var pct = p !== 0 ? (diff / p * 100) : null;
+    var pct = p !== 0 ? (diff / Math.abs(p) * 100) : null;
     var up = diff > 0.005, down = diff < -0.005;
     var arrow = up ? '▲' : down ? '▼' : '—';
     var good = up ? goodWhenUp : down ? !goodWhenUp : true;
@@ -1926,7 +2031,7 @@ function catComparisonHTML(d, cur) {
    "Exceso" si se pasó (mismas clases que Total/Presupuestos). */
 function catBudgetHTML(d, spent) {
   if (d.kind !== 'expense') return '';
-  var lim = (curBudgets()[d.name] || {}).limit || 0;
+  var lim = getBudgetLimit(d.name);
   if (!(lim > 0)) return '';
   var pct = Math.round(spent / lim * 100);
   var over = spent > lim;
@@ -2055,12 +2160,13 @@ function renderAccounts() {
 }
 function accMenuHTML(id, a) {
   if (openAccMenuId !== id) return '';
+  var jid = escJsAttr(id);
   return '<div class="accmenu">' +
-    '<button type="button" onclick="event.stopPropagation(); openAccountDetail(\'' + esc(id) + '\')">Ver detalle</button>' +
-    '<button type="button" onclick="event.stopPropagation(); openEditAccount(\'' + esc(id) + '\')">Editar</button>' +
-    '<button type="button" onclick="event.stopPropagation(); adjustBalance(\'' + esc(id) + '\')">Modificar saldo</button>' +
-    '<button type="button" onclick="event.stopPropagation(); toggleAccountVisible(\'' + esc(id) + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
-    '<button type="button" class="danger-item" onclick="event.stopPropagation(); deleteAccount(\'' + esc(id) + '\')">Eliminar</button>' +
+    '<button type="button" onclick="event.stopPropagation(); openAccountDetail(\'' + jid + '\')">Ver detalle</button>' +
+    '<button type="button" onclick="event.stopPropagation(); openEditAccount(\'' + jid + '\')">Editar</button>' +
+    '<button type="button" onclick="event.stopPropagation(); adjustBalance(\'' + jid + '\')">Modificar saldo</button>' +
+    '<button type="button" onclick="event.stopPropagation(); toggleAccountVisible(\'' + jid + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
+    '<button type="button" class="danger-item" onclick="event.stopPropagation(); deleteAccount(\'' + jid + '\')">Eliminar</button>' +
     '</div>';
 }
 function toggleAccGroup(t) { collapsedGroups[t] = !collapsedGroups[t]; renderAccounts(); }
@@ -2128,10 +2234,11 @@ function renderAccountsList() {
       var balHTML = t === 'credit'
         ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
         : '<div class="bal">' + fmt(bal) + '</div>';
-      html += '<div class="accrow" onclick="openAccountDetail(\'' + esc(a._id) + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
+      var aid = escJsAttr(a._id);
+      html += '<div class="accrow" onclick="openAccountDetail(\'' + aid + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
         (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
         balHTML +
-        '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + esc(a._id) + '\')">⋯</button>' +
+        '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + aid + '\')">⋯</button>' +
         accMenuHTML(a._id, a) + '</div></div>';
     });
     html += '</div>';
@@ -2181,9 +2288,9 @@ function renderManageAccounts() {
       '<span class="sub">' + esc(accountTypeLabel(a.type)) + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</span></div>' +
       '<div class="bal">' + fmt(bals[a._id] || 0) + '</div>' +
       '<div class="manage-btns">' +
-      '<button class="btn small ghost" type="button" onclick="openEditAccount(\'' + esc(a._id) + '\')">Editar</button>' +
-      '<button class="btn small ghost" type="button" onclick="toggleAccountVisible(\'' + esc(a._id) + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
-      '<button class="btn small danger" type="button" onclick="deleteAccount(\'' + esc(a._id) + '\')">Eliminar</button>' +
+      '<button class="btn small ghost" type="button" onclick="openEditAccount(\'' + escJsAttr(a._id) + '\')">Editar</button>' +
+      '<button class="btn small ghost" type="button" onclick="toggleAccountVisible(\'' + escJsAttr(a._id) + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
+      '<button class="btn small danger" type="button" onclick="deleteAccount(\'' + escJsAttr(a._id) + '\')">Eliminar</button>' +
       '</div></div>';
   });
   html += '<div class="card"><h3>Crear cuenta</h3>' +
@@ -2215,11 +2322,12 @@ function runningBalances(list) {
   return map;
 }
 function transferCounterpart(t) {
-  if (!t.transferId) return null;
+  if (!t || !t.transferId || !isTransfer(t)) return null;
+  var wantType = t.type === 'transfer_out' ? 'transfer_in' : 'transfer_out';
   var found = null;
   Object.entries(curTransactions()).forEach(function (kv) {
     var x = kv[1];
-    if (x.transferId === t.transferId && kv[0] !== t._id) found = { ...x, _id: kv[0] };
+    if (x && x.transferId === t.transferId && x.type === wantType && kv[0] !== t._id) found = { ...x, _id: kv[0] };
   });
   return found;
 }
@@ -2231,7 +2339,7 @@ function renderAccountDetail() {
   var runMap = runningBalances(all);
   var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showAccountsList()">← Volver</button>' +
     '<h2>' + esc(a.name) + '</h2>' +
-    '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + esc(detailAccId) + '\')">✎</button></div>';
+    '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + escJsAttr(detailAccId) + '\')">✎</button></div>';
   html += '<p class="small">' + esc(accountTypeLabel(a.type)) + (accDescription(a) ? ' · ' + esc(accDescription(a)) : '') + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</p>';
   html += '<div class="subnav">' +
     '<button type="button" class="' + (detailTab === 'daily' ? 'active' : '') + '" onclick="setDetailTab(\'daily\')">Diario</button>' +
@@ -2251,7 +2359,7 @@ function renderAccountDetail() {
     days.forEach(function (day) {
       /* Encabezado tocable (ronda dic 2026 v7): abre el formulario con la
          fecha de ese día y esta cuenta ya precargadas. */
-      html += '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + esc(day) + '\', \'' + esc(detailAccId) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + ' en ' + esc(a.name) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span></button>';
+      html += '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + escJsAttr(day) + '\', \'' + escJsAttr(detailAccId) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + ' en ' + esc(a.name) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span></button>';
       byDay[day].slice().reverse().forEach(function (t) { html += detailRowHTML(t, runMap); });
     });
   } else if (detailTab === 'monthly') {
@@ -2296,7 +2404,7 @@ function detailRowHTML(t, runMap) {
     title = t.category || 'General';
     sub = esc(accountName(t.accountId)) + (t.subcategory ? ' · ' + esc(t.subcategory) : '') + (t.note ? ' · ' + esc(t.note) : '');
   }
-  return '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+  return '<button type="button" class="txrow" onclick="editTx(\'' + escJsAttr(t._id) + '\')">' +
     '<span class="cat"><b>' + esc(title) + '</b><span>' + sub + '</span></span>' +
     '<span class="amtcol"><span class="amt ' + cls + '">' + amt + '</span>' +
     '<span class="runbal">Saldo ' + fmt(runMap[t._id] || 0) + '</span></span></button>';
@@ -2351,24 +2459,28 @@ async function saveAccountEdit() {
   var id = editingAccId;
   var name = ($('aeName').value || '').trim();
   if (!name) { $('accEditMsg').textContent = 'Escribe el nombre de la cuenta.'; return; }
-  var target = parseFloat(String($('aeInitial').value).replace(',', '.'));
+  var target = parseAmount($('aeInitial').value);
   if (isNaN(target)) { $('accEditMsg').textContent = 'Escribe un número válido en Dinero inicial.'; return; }
   var cur = balances()[id] || 0;
   var diff = Math.round((target - cur) * 100) / 100;
   try {
-    await dbUpdate(basePath() + '/accounts/' + id, {
-      name: name, type: $('aeType').value, description: ($('aeDesc').value || '').trim(),
-      includeInTotal: $('aeInclude').checked, visible: $('aeVisible').checked
-    });
+    var bp = basePath();
+    var updates = {};
+    updates[bp + '/accounts/' + id + '/name'] = name;
+    updates[bp + '/accounts/' + id + '/type'] = $('aeType').value;
+    updates[bp + '/accounts/' + id + '/description'] = ($('aeDesc').value || '').trim();
+    updates[bp + '/accounts/' + id + '/includeInTotal'] = $('aeInclude').checked;
+    updates[bp + '/accounts/' + id + '/visible'] = $('aeVisible').checked;
     if (diff !== 0) {
       /* El saldo siempre se calcula por suma de movimientos: el cambio se
          registra como un ajuste "Modificar saldo" por la diferencia. */
-      await dbSet(basePath() + '/transactions/' + uid(), {
+      updates[bp + '/transactions/' + uid()] = {
         date: todayISO(), accountId: id, category: 'Modificar saldo', subcategory: '',
         note: 'Ajuste de saldo inicial', amount: Math.abs(diff),
         type: diff > 0 ? 'income' : 'expense', tag: '', description: '', createdAt: Date.now()
-      });
+      };
     }
+    await dbUpdate(updates);
     closeAccEdit();
   } catch (e) { $('accEditMsg').textContent = 'No se pudo guardar: ' + (e.message || e); }
 }
@@ -2387,7 +2499,7 @@ function adjustBalance(accId) {
   var cur = bals[accId] || 0;
   var input = prompt('Saldo nuevo deseado para ' + accountName(accId) + ' (saldo actual: ' + fmt(cur) + ')', String(Math.round(cur * 100) / 100));
   if (input === null || input === '') return;
-  var target = parseFloat(String(input).replace(',', '.'));
+  var target = parseAmount(input);
   if (isNaN(target)) { alert('Escribe un número válido.'); return; }
   var diff = Math.round((target - cur) * 100) / 100;
   if (diff === 0) return;
@@ -2399,13 +2511,14 @@ function adjustBalance(accId) {
   dbSet(basePath() + '/transactions/' + uid(), tx);
 }
 function editBudget(cat) {
-  var cur = (curBudgets()[cat] || {}).limit || 0;
+  var cur = getBudgetLimit(cat);
   var input = prompt('Límite mensual para "' + cat + '" (0 = sin límite)', String(cur));
   if (input === null || input === '') return;
-  var lim = parseFloat(String(input).replace(',', '.'));
+  var lim = parseAmount(input);
   if (isNaN(lim) || lim < 0) { alert('Escribe un número válido.'); return; }
-  if (lim === 0) dbRemove(basePath() + '/budgets/' + cat);
-  else dbSet(basePath() + '/budgets/' + cat, { limit: lim });
+  var key = encodeBudgetKey(cat);
+  if (lim === 0) dbRemove(basePath() + '/budgets/' + key);
+  else dbSet(basePath() + '/budgets/' + key, { limit: lim });
 }
 
 /* ---------- Exportar a Excel (punto 7) ---------- */
@@ -2533,7 +2646,7 @@ function renderCategories() {
     if (!collapsed) {
       html += '<div class="subchips">';
       subs.forEach(function (s) {
-        html += '<span class="subchip">' + esc(s) + '<button type="button" aria-label="Quitar subcategoría" onclick="removeSubcategory(\'' + esc(c._id) + '\', \'' + jsStr(s) + '\')">×</button></span>';
+        html += '<span class="subchip">' + esc(s) + '<button type="button" aria-label="Quitar subcategoría" onclick="removeSubcategory(\'' + escJsAttr(c._id) + '\', \'' + escJsAttr(s) + '\')">×</button></span>';
       });
       html += '</div><div class="subadd"><input id="subInput-' + esc(c._id) + '" type="text" placeholder="Nueva subcategoría">' +
         '<button class="btn small secondary" type="button" onclick="addSubcategory(\'' + esc(c._id) + '\')">Agregar</button></div>';
@@ -2577,13 +2690,36 @@ function cancelCatNameEdit() { editingCatNameId = null; render(); }
 function saveCatName(id) {
   var c = categories[id];
   if (!c) return;
+  var oldName = c.name;
   var name = ($('catNameEdit').value || '').trim();
   if (!name) { alert('Escribe el nombre de la categoría.'); return; }
   if (name === 'Modificar saldo') { alert('"Modificar saldo" es una categoría del sistema y no se puede gestionar.'); return; }
   var other = categoryByName(name, c.kind);
   if (other && other._id !== id) { alert('Ya existe una categoría de ' + (c.kind === 'expense' ? 'gasto' : 'ingreso') + ' con ese nombre.'); return; }
   editingCatNameId = null;
-  dbUpdate(catPath(id), { name: name });
+  if (oldName === name) { render(); return; }
+  var base = 'users/' + currentUser.uid;
+  var updates = {};
+  updates[catPath(id) + '/name'] = name;
+  /* v16: migrar movimientos, recurrentes y presupuesto de la categoría renombrada */
+  Object.entries(transactions).forEach(function (kv) {
+    var t = kv[1];
+    if (t && t.type === c.kind && t.category === oldName) updates[base + '/transactions/' + kv[0] + '/category'] = name;
+  });
+  Object.entries(recurring).forEach(function (kv) {
+    var r = kv[1];
+    if (r && r.kind === c.kind && r.category === oldName) updates[base + '/recurring/' + kv[0] + '/category'] = name;
+  });
+  if (c.kind === 'expense') {
+    var oldKey = encodeBudgetKey(oldName);
+    var newKey = encodeBudgetKey(name);
+    var oldBudget = budgets[oldKey] || budgets[oldName];
+    if (oldBudget && !budgets[newKey]) {
+      updates[base + '/budgets/' + newKey] = { limit: oldBudget.limit };
+      updates[base + '/budgets/' + (budgets[oldKey] ? oldKey : oldName)] = null;
+    }
+  }
+  dbUpdate(updates);
 }
 function deleteCategory(id) {
   var c = categories[id];
@@ -2598,11 +2734,13 @@ function moveCategory(id, dir) {
   if (!c) return;
   var list = sortedCategories(c.kind);
   var idx = list.findIndex(function (x) { return x._id === id; });
-  var other = list[idx + dir];
-  if (idx < 0 || !other) return;
+  var targetIdx = idx + dir;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+  var tmp = list[idx];
+  list[idx] = list[targetIdx];
+  list[targetIdx] = tmp;
   var updates = {};
-  updates[catPath(id) + '/order'] = other.order || 0;
-  updates[catPath(other._id) + '/order'] = c.order || 0;
+  list.forEach(function (item, i) { updates[catPath(item._id) + '/order'] = i; });
   dbUpdate(updates);
 }
 function addSubcategory(id) {
@@ -2647,10 +2785,18 @@ function toggleTheme() {
   render();
 }
 function exportBackup() {
+  var isPersonal = currentWalletId === 'personal';
+  var recMap = isPersonal ? recurring : ((walletData[currentWalletId] || {}).recurring || {});
   var data = {
-    exportedAt: new Date().toISOString(), wallet: currentWalletId,
-    accounts: curAccounts(), transactions: curTransactions(), budgets: curBudgets()
+    exportedAt: new Date().toISOString(),
+    wallet: currentWalletId,
+    currency: profile.currency || 'MXN',
+    accounts: cleanForStore(curAccounts()),
+    transactions: cleanForStore(curTransactions()),
+    budgets: cleanForStore(curBudgets()),
+    recurring: cleanForStore(recMap)
   };
+  if (isPersonal) data.categories = cleanForStore(categories);
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2659,7 +2805,8 @@ function exportBackup() {
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
 }
 function importBackup(ev) {
-  var file = ev.target.files && ev.target.files[0];
+  var input = ev.target;
+  var file = input && input.files && input.files[0];
   if (!file) return;
   var reader = new FileReader();
   reader.onload = function () {
@@ -2667,13 +2814,20 @@ function importBackup(ev) {
       var data = JSON.parse(reader.result);
       if (!data || typeof data !== 'object' || (!data.accounts && !data.transactions)) { alert('Ese archivo no es un respaldo válido de ControlGastos.'); return; }
       if (!confirm('Esto agregará las cuentas y movimientos del respaldo a la cartera actual. ¿Continuar?')) return;
+      var bp = basePath();
       var updates = {};
-      Object.entries(data.accounts || {}).forEach(function (kv) { updates[basePath() + '/accounts/' + kv[0]] = kv[1]; });
-      Object.entries(data.transactions || {}).forEach(function (kv) { updates[basePath() + '/transactions/' + kv[0]] = kv[1]; });
-      Object.entries(data.budgets || {}).forEach(function (kv) { updates[basePath() + '/budgets/' + kv[0]] = kv[1]; });
+      Object.entries(data.accounts || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/accounts/' + kv[0]] = rec; } });
+      Object.entries(data.transactions || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/transactions/' + kv[0]] = rec; } });
+      Object.entries(data.budgets || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { updates[bp + '/budgets/' + encodeBudgetKey(decodeBudgetKey(kv[0]))] = { limit: +kv[1].limit || 0 }; } });
+      Object.entries(data.recurring || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/recurring/' + kv[0]] = rec; } });
+      if (currentWalletId === 'personal' && data.categories && typeof data.categories === 'object') {
+        Object.entries(data.categories).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates['users/' + currentUser.uid + '/categories/' + kv[0]] = rec; } });
+      }
       dbUpdate(updates).then(function () { alert('Respaldo restaurado.'); });
     } catch (e) { alert('No se pudo leer el archivo: ' + e.message); }
+    finally { input.value = ''; }
   };
+  reader.onerror = function () { input.value = ''; alert('No se pudo leer el archivo.'); };
   reader.readAsText(file);
 }
 
@@ -2692,6 +2846,11 @@ function createWallet() {
 }
 async function inviteToWallet() {
   if (currentWalletId === 'personal') { alert('Primero selecciona una cartera conjunta arriba (o crea una).'); return; }
+  var w = walletData[currentWalletId];
+  if (w && w.ownerUid && w.ownerUid !== currentUser.uid) {
+    alert('Solo el propietario de esta cartera conjunta puede invitar a otras personas.');
+    return;
+  }
   var email = ($('inviteEmail').value || '').trim().toLowerCase();
   if (!email) { alert('Escribe el correo de la persona a invitar.'); return; }
   /* La invitación necesita internet: busca el uid por correo en Firebase. */
@@ -2958,7 +3117,7 @@ function renderAccountGrid() {
   /* Si la cuenta elegida dejó de ser válida con el nuevo filtro, se limpia. */
   if (!formAccountId || !accs.some(function (kv) { return kv[0] === formAccountId; })) formAccountId = accs[0][0];
   grid.innerHTML = accs.map(function (kv) {
-    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + esc(kv[0]) + '\')">' +
+    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + escJsAttr(kv[0]) + '\')">' +
       '<span class="accgrid-name">' + esc(kv[1].name) + '</span><span class="accgrid-bal">' + fmt(bals[kv[0]] || 0) + '</span></button>';
   }).join('');
 }
@@ -3157,7 +3316,7 @@ function isDuplicateTx(kind, date, accountId, amount, category) {
   });
 }
 async function saveForm(keepOpen) {
-  var amount = parseFloat(String($('fAmount').value).replace(',', '.'));
+  var amount = parseAmount($('fAmount').value);
   if (isNaN(amount) || amount <= 0) { $('formMsg').textContent = 'Escribe un importe mayor que cero.'; return; }
   var date = $('fDate').value || todayISO();
   var repeat = $('fRepeat').value;
@@ -3185,7 +3344,9 @@ async function saveForm(keepOpen) {
       var fromId = $('fFrom').value, toId = $('fTo').value;
       if (!fromId || !toId) { $('formMsg').textContent = 'Elige las dos cuentas.'; return; }
       if (fromId === toId) { $('formMsg').textContent = 'La cuenta de origen y destino deben ser distintas.'; return; }
-      var fee = parseFloat(String($('fFee').value || '0').replace(',', '.')) || 0;
+      var feeRaw = String($('fFee').value || '').trim();
+      var fee = feeRaw ? parseAmount(feeRaw) : 0;
+      if (isNaN(fee) || fee < 0) { $('formMsg').textContent = 'La comisión debe ser un número mayor o igual a cero.'; return; }
       var transferId = formEditTransferId || uid();
       var updates = {};
       if (formEditTransferId) {
@@ -3216,10 +3377,11 @@ async function saveForm(keepOpen) {
       await dbSet(basePath() + '/transactions/' + id, tx);
       /* Recurrente: solo al crear (no al editar), solo ingreso/gasto. */
       if (!formEditId && repeat !== 'none') {
+        var anchorDay = +String(date).slice(8, 10) || 1;
         await dbSet(basePath() + '/recurring/' + uid(), {
           kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
           subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
-          frequency: repeat, nextDate: advanceDate(date, repeat), active: true, createdAt: Date.now()
+          frequency: repeat, anchorDay: anchorDay, nextDate: advanceDate(date, repeat, anchorDay), active: true, createdAt: Date.now()
         });
       }
     }
@@ -3275,16 +3437,28 @@ function accountTypeFor(name) {
   return found;
 }
 function excelDateToISO(v) {
-  if (v instanceof Date && !isNaN(v)) return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
-  if (typeof v === 'number') {
+  if (v instanceof Date && !isNaN(v)) {
+    return v.getFullYear() + '-' + String(v.getMonth() + 1).padStart(2, '0') + '-' + String(v.getDate()).padStart(2, '0');
+  }
+  if (typeof v === 'number' && isFinite(v)) {
+    /* v16: los seriales de Excel son medianoche UTC; usar getters UTC evita el desfase de -1 día en UTC-6 */
     var d = new Date(Math.round((v - 25569) * 86400 * 1000));
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
   }
   if (typeof v === 'string' && v.trim()) {
-    var p = v.trim().split(/[\/\-]/);
+    var datePart = v.trim().split(/[T\s]/)[0];
+    var p = datePart.split(/[\/\-]/);
     if (p.length === 3) {
-      var y = +p[2] < 100 ? 2000 + +p[2] : +p[2];
-      return y + '-' + String(+p[1]).padStart(2, '0') + '-' + String(+p[0]).padStart(2, '0');
+      var y, m, day;
+      if (p[0].length === 4) {
+        y = +p[0]; m = +p[1]; day = +p[2];
+      } else {
+        y = +p[2] < 100 ? 2000 + +p[2] : +p[2];
+        m = +p[1]; day = +p[0];
+      }
+      if (!isNaN(y) && !isNaN(m) && !isNaN(day) && m >= 1 && m <= 12 && day >= 1 && day <= 31) {
+        return y + '-' + String(m).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+      }
     }
   }
   return null;

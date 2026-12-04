@@ -3,10 +3,11 @@
    en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
    detecta la actualización y los dispositivos que ya abrieron la app se
    quedan para siempre con la versión vieja en caché (eso pasó con v2). */
-var CACHE_NAME = 'controlgastos-v15';
+var CACHE_NAME = 'controlgastos-v16';
 var ASSETS = [
   './',
   './index.html',
+  './firebase-config.js',
   './app.js',
   './styles.css',
   './manifest.json',
@@ -48,14 +49,19 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.filter(function (k) { return k !== CACHE_NAME; }).map(function (k) { return caches.delete(k); }));
+    }).then(function () {
+      return self.clients.claim();
     })
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', function (event) {
   if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
+
+function offlineFallback() {
+  return new Response('', { status: 503, statusText: 'Offline' });
+}
 
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
@@ -70,7 +76,7 @@ self.addEventListener('fetch', function (event) {
             caches.open(CACHE_NAME).then(function (cache) { cache.put(event.request, copy); });
           }
           return resp;
-        });
+        }).catch(offlineFallback);
       })
     );
     return;
@@ -84,7 +90,7 @@ self.addEventListener('fetch', function (event) {
           caches.open(CACHE_NAME).then(function (cache) { cache.put(event.request, copy); });
         }
         return resp;
-      }).catch(function () { return cached; });
+      }).catch(function () { return cached || offlineFallback(); });
     })
   );
 });

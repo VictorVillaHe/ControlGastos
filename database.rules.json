@@ -1,1 +1,39 @@
-{"rules":{"users":{"$uid":{".read":"auth.uid === $uid",".write":"auth.uid === $uid","myWallets":{"$wid":{".write":"auth.uid === $uid || root.child('wallets').child($wid).child('ownerUid').val() === auth.uid"}}}},"usersByEmail":{"$key":{".write":"auth != null && newData.val() === auth.uid"},".read":"auth != null"},"wallets":{"$wid":{".read":"auth != null && (data.child('ownerUid').val() === auth.uid || data.child('members').child(auth.uid).val() === true)",".write":"auth != null && (data.child('ownerUid').val() === auth.uid || data.child('members').child(auth.uid).val() === true || (!data.exists() && newData.child('ownerUid').val() === auth.uid))"}}}}
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth.uid === $uid",
+        ".write": "auth.uid === $uid",
+        "myWallets": {
+          "$wid": {
+            ".write": "auth.uid === $uid || root.child('wallets').child($wid).child('ownerUid').val() === auth.uid"
+          }
+        }
+      }
+    },
+    "usersByEmail": {
+      "$key": {
+        ".read": "auth != null",
+        ".write": "auth != null && newData.val() === auth.uid && (!data.exists() || data.val() === auth.uid)"
+      }
+    },
+    "wallets": {
+      "$wid": {
+        ".read": "auth != null && (data.child('ownerUid').val() === auth.uid || data.child('members').child(auth.uid).val() === true)",
+        ".write": "auth != null && (data.child('ownerUid').val() === auth.uid || (!data.exists() && newData.child('ownerUid').val() === auth.uid))",
+        "accounts": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "transactions": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "budgets": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "recurring": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        }
+      }
+    }
+  }
+}
