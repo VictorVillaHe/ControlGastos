@@ -107,6 +107,77 @@ var theme = 'light';
 try { theme = localStorage.getItem('cg_theme') || 'light'; } catch (e) { /* sin almacenamiento */ }
 if (theme === 'dark') document.body.classList.add('dark');
 
+/* ---------- Ronda dic 2026 (v15): recordar dónde estaba la app ----------
+   Red de seguridad contra recargas (pull-to-refresh, cierre del navegador,
+   actualización): solo estado de la INTERFAZ en localStorage (clave
+   'cg_ui_state'), nunca datos — los datos viven en IndexedDB/Firebase y no
+   se tocan. Al cargar se restaura la pestaña y la vista abierta dentro de
+   ella; si algo guardado ya no es válido (p. ej. se borró la cuenta del
+   detalle) se ignora y se usa el valor por defecto. La posición de scroll
+   se restaura tras el primer pintado con datos (ver restorePendingScroll).
+   NO se restaura: el sheet del día del Calendario (calDay), los modales
+   (formulario, editar cuenta, importar, pickers) ni el menú ⋯ abierto:
+   son transitorios y reabrirlos solos confundiría más que ayudar. */
+var UI_STATE_KEY = 'cg_ui_state';
+var pendingScrollY = null; /* scroll a restaurar tras el primer render con datos */
+function saveUIState() {
+  try {
+    localStorage.setItem(UI_STATE_KEY, JSON.stringify({
+      tab: currentTab,
+      transView: transView, month: currentMonth,
+      transFilterAccount: transFilterAccount, transFilterCategory: transFilterCategory,
+      statsMode: statsMode, statsYear: statsYear, statsWeekStart: statsWeekStart,
+      statsCustomFrom: statsCustomFrom, statsCustomTo: statsCustomTo,
+      catDetail: catDetail, repDetail: repDetail,
+      accountsView: accountsView, detailAccId: detailAccId, detailTab: detailTab,
+      detailMonth: detailMonth, detailYear: detailYear,
+      moreView: moreView, catKindView: catKindView,
+      scrollY: window.scrollY || 0
+    }));
+  } catch (e) { /* sin almacenamiento: la app sigue igual, solo no recuerda */ }
+}
+function restoreUIState() {
+  var s = null;
+  try { s = JSON.parse(localStorage.getItem(UI_STATE_KEY) || 'null'); } catch (e) { s = null; }
+  if (!s || typeof s !== 'object') return;
+  function isYM(v) { return typeof v === 'string' && /^\d{4}-\d{2}$/.test(v); }
+  function isISODate(v) { return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v); }
+  if (['accounts', 'trans', 'stats', 'more'].indexOf(s.tab) >= 0) currentTab = s.tab;
+  if (['daily', 'calendar', 'monthly', 'total', 'note'].indexOf(s.transView) >= 0) transView = s.transView;
+  if (isYM(s.month)) currentMonth = s.month;
+  if (typeof s.transFilterAccount === 'string') transFilterAccount = s.transFilterAccount;
+  if (typeof s.transFilterCategory === 'string') transFilterCategory = s.transFilterCategory;
+  if (['week', 'month', 'year', 'custom'].indexOf(s.statsMode) >= 0) statsMode = s.statsMode;
+  if (typeof s.statsYear === 'number' && s.statsYear >= 2000 && s.statsYear <= 2100) statsYear = s.statsYear;
+  if (isISODate(s.statsWeekStart)) statsWeekStart = s.statsWeekStart;
+  if (isISODate(s.statsCustomFrom)) statsCustomFrom = s.statsCustomFrom;
+  if (isISODate(s.statsCustomTo)) statsCustomTo = s.statsCustomTo;
+  if (s.catDetail && typeof s.catDetail.name === 'string' &&
+      (s.catDetail.kind === 'expense' || s.catDetail.kind === 'income') && isYM(s.catDetail.month))
+    catDetail = { name: s.catDetail.name, kind: s.catDetail.kind, month: s.catDetail.month };
+  if (s.repDetail && typeof s.repDetail.key === 'string') repDetail = { key: s.repDetail.key };
+  if (['list', 'manage', 'detail'].indexOf(s.accountsView) >= 0) accountsView = s.accountsView;
+  if (typeof s.detailAccId === 'string') detailAccId = s.detailAccId;
+  if (['daily', 'monthly', 'yearly'].indexOf(s.detailTab) >= 0) detailTab = s.detailTab;
+  if (isYM(s.detailMonth)) detailMonth = s.detailMonth;
+  if (typeof s.detailYear === 'string' && /^\d{4}$/.test(s.detailYear)) detailYear = s.detailYear;
+  if (['main', 'categories'].indexOf(s.moreView) >= 0) moreView = s.moreView;
+  if (s.catKindView === 'expense' || s.catKindView === 'income') catKindView = s.catKindView;
+  /* Un detalle de cuenta sin cuenta no tiene sentido (y renderAccountDetail
+     ya vuelve solo a la lista si la cuenta ya no existe). */
+  if (accountsView === 'detail' && !detailAccId) accountsView = 'list';
+  if (typeof s.scrollY === 'number' && s.scrollY > 0) pendingScrollY = s.scrollY;
+}
+function restorePendingScroll() {
+  if (pendingScrollY == null) return;
+  /* Solo con datos ya cargados: si no, el contenido aún es corto y el
+     scroll se quedaría clavado arriba. render() se vuelve a llamar cuando
+     llegan los datos, así que ahí se reintenta solo. */
+  if (!dataLoaded.accounts || !dataLoaded.transactions) return;
+  var y = pendingScrollY; pendingScrollY = null;
+  try { window.scrollTo(0, y); } catch (e) { /* sin scroll */ }
+}
+
 var CURRENCY_SYMBOLS = { MXN: '$', USD: 'US$', EUR: '€' };
 function currencySymbol() { return CURRENCY_SYMBOLS[profile.currency] || '$'; }
 function fmt(n) {
@@ -990,6 +1061,11 @@ function render() {
   else if (currentTab === 'accounts') renderAccounts();
   else if (currentTab === 'more') renderMore();
   maybeOfferImport();
+  /* v15: cada pintado guarda dónde está la app (pestaña + vista interna),
+     y si hay un scroll pendiente de una recarga, lo restaura ahora que el
+     contenido ya está pintado. */
+  saveUIState();
+  restorePendingScroll();
 }
 
 /* Ofrecer importación en la primera sesión si no hay movimientos. */
@@ -1125,7 +1201,7 @@ function openTransAccountFilter() {
   openPicker({
     title: 'Filtrar por cuenta', options: opts, selected: transFilterAccount,
     searchable: opts.length > 6,
-    onPick: function (v) { transFilterAccount = v; renderTrans(); }
+    onPick: function (v) { transFilterAccount = v; renderTrans(); saveUIState(); } /* v15: guardar el filtro */
   });
 }
 function openTransCategoryFilter() {
@@ -1136,10 +1212,10 @@ function openTransCategoryFilter() {
   openPicker({
     title: 'Filtrar por categoría', options: opts, selected: transFilterCategory,
     searchable: opts.length > 6,
-    onPick: function (v) { transFilterCategory = v; renderTrans(); }
+    onPick: function (v) { transFilterCategory = v; renderTrans(); saveUIState(); } /* v15: guardar el filtro */
   });
 }
-function clearTransFilters() { transFilterAccount = ''; transFilterCategory = ''; renderTrans(); }
+function clearTransFilters() { transFilterAccount = ''; transFilterCategory = ''; renderTrans(); saveUIState(); /* v15 */ }
 /* Grupo de un día (encabezado con suma + filas), mismo estilo en el Diario
    y en el detalle de un día del Calendario. Las transferencias se muestran
    como una sola fila "Cuenta A → Cuenta B". */
@@ -1667,6 +1743,10 @@ function netWorthHistoryHTML() {
     ' El punto más reciente (●) es tu Balance actual.</p></div>';
 }
 function renderStats() {
+  /* v15: renderStats se llama directo (sin pasar por render) al abrir/cerrar
+     el detalle de categoría o de gasto repetido y al cambiar su mes, así
+     que aquí también se guarda el estado. */
+  saveUIState();
   /* Ronda dic 2026 (v12/v13): si hay un detalle de categoría o de gasto
      repetido abierto, la pestaña muestra solo el detalle (sin selector
      de periodo); ← Volver o el doble toque en Estad. lo cierran. */
@@ -1966,6 +2046,9 @@ function catTxsHTML(d, txs) {
 
 /* ---------- Cuentas ---------- */
 function renderAccounts() {
+  /* v15: igual que renderStats: se llama directo al abrir el detalle de
+     cuenta, cambiar su pestaña/mes/año o gestionar cuentas. */
+  saveUIState();
   if (accountsView === 'detail' && detailAccId && curAccounts()[detailAccId]) { renderAccountDetail(); return; }
   if (accountsView === 'manage') { renderManageAccounts(); return; }
   renderAccountsList();
@@ -3416,6 +3499,16 @@ function wireUp() {
   $('importFile').addEventListener('change', onImportFile);
   $('btnConfirmImport').addEventListener('click', confirmImport);
   $('btnCancelImport').addEventListener('click', closeImport);
+  /* v15: guardar la posición de scroll (con pausa de 500 ms para no
+     escribir en cada píxel) y guardar el estado al salir u ocultar la
+     app, por si la recarga llega sin pasar por render(). */
+  var scrollSaveTimer = null;
+  window.addEventListener('scroll', function () {
+    if (scrollSaveTimer) return;
+    scrollSaveTimer = setTimeout(function () { scrollSaveTimer = null; saveUIState(); }, 500);
+  }, { passive: true });
+  window.addEventListener('beforeunload', saveUIState);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) saveUIState(); });
 /* Aviso de actualización: cuando se publica una versión nueva, el SW nuevo
    se activa solo y la app muestra un aviso para recargar. Antes el caché
    viejo podía quedarse para siempre porque sw.js no cambiaba y el navegador
@@ -3452,5 +3545,8 @@ function showUpdateBanner() {
     navigator.serviceWorker.addEventListener('controllerchange', function () { showUpdateBanner(); });
   }
 }
+/* v15: restaurar la pestaña y la vista guardadas ANTES del primer pintado
+   (setLoggedIn → syncTabVisibility/render las aplican al entrar). */
+restoreUIState();
 wireUp();
 initFirebase();

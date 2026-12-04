@@ -23,6 +23,15 @@ body.dark {
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
+/* Ronda dic 2026 (v15): desactivar el pull-to-refresh de Chrome en el
+   móvil. Al jalar hacia abajo estando arriba de una lista, Chrome
+   recargaba la página y la app volvía a Cuentas. overscroll-behavior:
+   none en html/body lo impide; el scroll normal de las listas no se
+   toca (no se usa position: fixed en body ni nada que lo rompa). Los
+   contenedores con scroll propio (.modal, .sheet, pre.preview) usan
+   contain para que el gesto no se propague al body. */
+html, body { overscroll-behavior: none; }
+.modal, .sheet, pre.preview { overscroll-behavior: contain; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   background: var(--bg);
