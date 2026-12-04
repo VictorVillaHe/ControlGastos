@@ -493,3 +493,41 @@ button.dayhead:active { opacity: .65; }
 .pickopt.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
 .pickopt.sel .pickopt-sub { color: rgba(255,255,255,.85); }
 .pickopt.sel .pickopt-check { color: #fff; }
+
+/* ===== Ronda dic 2026 (v10) ===== */
+
+/* Filtros de Transacciones (Diario y Mensual): botones con el valor activo
+   visible; el botón activo lleva acento y "Limpiar" quita los dos filtros.
+   Solo variables de tema, así funciona en modo claro y oscuro. */
+.filterbar { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.filterbtn {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 13px;
+  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.filterbtn.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.filterbtn.clear { border-color: var(--expense); color: var(--expense); font-weight: 700; }
+
+/* Gráficas SVG v10 (barras y línea de patrimonio): mismo estilo que los
+   pasteles, sin librerías. Los colores de datos usan las variables de
+   ingresos/gastos; el texto usa la variable de texto del tema. */
+.chart { width: 100%; height: auto; display: block; }
+.chart text { fill: var(--text); font-size: 10px; }
+.chart .vlab { font-size: 9px; font-weight: 700; }
+.chart .mlab { font-size: 10px; fill: var(--muted); }
+.chart .ylab { font-size: 9px; fill: var(--muted); }
+.chart .bar-inc { fill: var(--income); }
+.chart .bar-exp { fill: var(--expense); }
+.chart .axis { stroke: var(--border); stroke-width: 1; }
+.chart .grid { stroke: var(--border); stroke-width: 1; }
+.chart .nw-line { fill: none; stroke: var(--income); stroke-width: 2; }
+.chart .pt { fill: var(--income); }
+.chart .pt-est { fill: var(--card); stroke: var(--accent); stroke-width: 2; }
+.chart .pt-last { fill: var(--accent); }
+.legend-inline { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+.legend-inline .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.legend-inline .sw-inc { background: var(--income); }
+.legend-inline .sw-exp { background: var(--expense); }
+@media (min-width: 900px) {
+  #statsContent .card.wide { grid-column: 1 / -1; }
+}

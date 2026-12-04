@@ -74,6 +74,12 @@ var statsMode = 'month'; /* week | month | year | custom */
 var statsYear = new Date().getFullYear();
 var statsWeekStart = null; /* ISO del lunes de la semana mostrada */
 var statsCustomFrom = '', statsCustomTo = '';
+/* Ronda dic 2026 (v10): filtros de Transacciones (cuenta y categoría).
+   '' = todas. Solo afectan a Diario y Mensual; se combinan con la
+   búsqueda de texto. Persisten al cambiar de mes/vista hasta que se
+   quitan con "Limpiar" o eligiendo "Todas". */
+var transFilterAccount = '';
+var transFilterCategory = '';
 /* Ronda dic 2026 (1): pantalla de Categorías dentro de Más */
 var moreView = 'main'; /* main | categories */
 var catKindView = 'expense'; /* expense | income */
@@ -529,27 +535,24 @@ function renderTrans() {
   /* Si el mes cambió desde que se abrió un detalle de día, se cierra el sheet. */
   if (calDay && monthOf(calDay) !== currentMonth) { calDay = null; hideDaySheet(); }
   var list = monthTxs();
-  /* Búsqueda rápida (extra 5): filtra la lista del Diario por descripción,
-     categoría, cuenta o nota. Calendario/Mensual/Total ignoran el filtro. */
-  var viewList = list;
+  renderTransFilters();
+  /* Búsqueda rápida (extra 5) + filtros v10 por cuenta y categoría: filtran
+     la lista del Diario y de Mensual por descripción, categoría, cuenta o
+     nota. Calendario/Total/Nota ignoran el filtro (como la búsqueda). */
+  var viewList = applyTransFilters(list);
   var q = normText(transSearchQuery.trim());
-  if (q) {
-    viewList = list.filter(function (t) {
-      return normText([t.description, t.category, t.subcategory, accountName(t.accountId), t.note, t.tag].join(' ')).indexOf(q) >= 0;
-    });
-  }
   if (transView === 'daily') {
     var html = summaryHTML(list);
     var byDay = {};
     viewList.forEach(function (t) { (byDay[dateOnly(t.date)] = byDay[dateOnly(t.date)] || []).push(t); });
     var days = Object.keys(byDay).sort().reverse();
-    if (!days.length) html += '<div class="card muted">' + (q ? 'Sin resultados para esta búsqueda en este mes.' : 'No hay movimientos en este mes. Toca + para agregar uno.') + '</div>';
+    if (!days.length) html += '<div class="card muted">' + ((q || transFiltersActive()) ? 'Sin resultados para esta búsqueda o filtros en este mes.' : 'No hay movimientos en este mes. Toca + para agregar uno.') + '</div>';
     days.forEach(function (day) { html += dayGroupHTML(day, byDay[day]); });
     el.innerHTML = html;
   } else if (transView === 'calendar') {
     el.innerHTML = summaryHTML(list) + calendarHTML(list);
   } else if (transView === 'monthly') {
-    el.innerHTML = summaryHTML(list) + monthlyHTML(list);
+    el.innerHTML = summaryHTML(list) + monthlyHTML(viewList);
   } else if (transView === 'total') {
     el.innerHTML = summaryHTML(list) + totalHTML(list);
   } else if (transView === 'note') {
@@ -559,6 +562,60 @@ function renderTrans() {
      actuales (por ejemplo tras guardar un movimiento desde el sheet). */
   if (calDay) renderDaySheet();
 }
+/* ---------- Transacciones: filtros por cuenta y categoría (v10) ----------
+   Se combinan entre sí y con la búsqueda de texto (AND). Solo Diario y
+   Mensual los aplican; Calendario, Total y Nota los ignoran. El filtro por
+   cuenta es solo visualización: no aplica el filtro por tipo de movimiento
+   del formulario. En transferencias también vale la cuenta de la otra pata
+   (así una transferencia aparece filtrando por origen o por destino). */
+function transFiltersActive() { return transFilterAccount !== '' || transFilterCategory !== ''; }
+function applyTransFilters(list) {
+  var q = normText(transSearchQuery.trim());
+  return list.filter(function (t) {
+    if (transFilterAccount && t.accountId !== transFilterAccount) {
+      var cp = isTransfer(t) ? transferCounterpart(t) : null;
+      if (!cp || cp.accountId !== transFilterAccount) return false;
+    }
+    if (transFilterCategory && (t.category || 'General') !== transFilterCategory) return false;
+    if (q && normText([t.description, t.category, t.subcategory, accountName(t.accountId), t.note, t.tag].join(' ')).indexOf(q) < 0) return false;
+    return true;
+  });
+}
+function renderTransFilters() {
+  var el = $('transFilters');
+  if (!el) return;
+  var accLabel = transFilterAccount ? accountName(transFilterAccount) : 'Todas';
+  var catLabel = transFilterCategory || 'Todas';
+  el.innerHTML = '<div class="filterbar">' +
+    '<button type="button" class="filterbtn' + (transFilterAccount ? ' active' : '') + '" onclick="openTransAccountFilter()">Cuenta: ' + esc(accLabel) + ' ▾</button>' +
+    '<button type="button" class="filterbtn' + (transFilterCategory ? ' active' : '') + '" onclick="openTransCategoryFilter()">Categoría: ' + esc(catLabel) + ' ▾</button>' +
+    (transFiltersActive() ? '<button type="button" class="filterbtn clear" onclick="clearTransFilters()">Limpiar ✕</button>' : '') +
+    '</div>';
+}
+function openTransAccountFilter() {
+  var bals = balances();
+  var opts = [{ value: '', label: 'Todas las cuentas' }];
+  Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); }).forEach(function (kv) {
+    opts.push({ value: kv[0], label: kv[1].name, icon: accountTypeIcon(kv[1].type), sub: fmt(bals[kv[0]] || 0) });
+  });
+  openPicker({
+    title: 'Filtrar por cuenta', options: opts, selected: transFilterAccount,
+    searchable: opts.length > 6,
+    onPick: function (v) { transFilterAccount = v; renderTrans(); }
+  });
+}
+function openTransCategoryFilter() {
+  var cats = {};
+  Object.values(curTransactions()).forEach(function (t) { cats[t.category || 'General'] = true; });
+  var opts = [{ value: '', label: 'Todas las categorías' }]
+    .concat(Object.keys(cats).sort().map(function (c) { return { value: c, label: c, icon: categoryIcon(c) }; }));
+  openPicker({
+    title: 'Filtrar por categoría', options: opts, selected: transFilterCategory,
+    searchable: opts.length > 6,
+    onPick: function (v) { transFilterCategory = v; renderTrans(); }
+  });
+}
+function clearTransFilters() { transFilterAccount = ''; transFilterCategory = ''; renderTrans(); }
 /* Grupo de un día (encabezado con suma + filas), mismo estilo en el Diario
    y en el detalle de un día del Calendario. Las transferencias se muestran
    como una sola fila "Cuenta A → Cuenta B". */
@@ -811,6 +868,207 @@ function onStatsCustomChange() {
   if (t && t.value) statsCustomTo = t.value;
   render();
 }
+/* ---------- Estadísticas v10: barras, top 5, repetidos, patrimonio ----------
+   SVG hechos a mano, mismo estilo que los pasteles (sin librerías).
+   Flujo real = solo Ingreso y Gastos, sin transferencias
+   (Dinero ingresado / Dinero gastado) ni ajustes 'Modificar saldo'.
+   Todo respeta "Incluir en el Total". */
+var MES_CORTO = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+function fmtShort(n) {
+  var v = Math.round(Number(n || 0));
+  return currencySymbol() + ' ' + v.toLocaleString('es-MX');
+}
+function isRealFlow(t) {
+  return (t.type === 'income' || t.type === 'expense') && (t.category || '') !== 'Modificar saldo';
+}
+function realFlowInRange(from, to) {
+  return txsInRange(from, to).filter(function (t) {
+    if (!isRealFlow(t)) return false;
+    var a = t.accountId ? curAccounts()[t.accountId] : null;
+    return !a || accIncluded(a);
+  });
+}
+/* 1. Barras mensuales ingresos vs gastos, últimos 6 meses terminando en el
+   mes mostrado en Estadísticas (no ligada al selector de periodo: es más
+   simple y siempre muestra la misma ventana de 6 meses). */
+function last6MonthsHTML() {
+  var months = [];
+  for (var i = 5; i >= 0; i--) months.push(shiftMonth(currentMonth, -i));
+  var data = months.map(function (ym) {
+    var me = monthStartEnd(ym);
+    var inc = 0, exp = 0;
+    realFlowInRange(me.from, me.to).forEach(function (t) {
+      if (t.type === 'income') inc += +t.amount || 0; else exp += +t.amount || 0;
+    });
+    return { ym: ym, inc: inc, exp: exp };
+  });
+  var max = 0;
+  data.forEach(function (d) { max = Math.max(max, d.inc, d.exp); });
+  if (!max) return '<div class="card"><h3>Últimos 6 meses</h3><p class="muted">Sin ingresos ni gastos en los últimos 6 meses.</p></div>';
+  var W = 360, H = 200, padT = 24, padB = 22, plotH = H - padT - padB, baseY = padT + plotH;
+  var slot = W / 6, barW = Math.min(24, (slot - 18) / 2);
+  var svg = '<svg class="chart bars" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Ingresos y gastos de los últimos 6 meses">';
+  svg += '<line class="axis" x1="0" y1="' + baseY + '" x2="' + W + '" y2="' + baseY + '"/>';
+  data.forEach(function (d, i) {
+    var cx = slot * i + slot / 2;
+    var hI = Math.max(d.inc > 0 ? 2 : 0, d.inc / max * plotH);
+    var hE = Math.max(d.exp > 0 ? 2 : 0, d.exp / max * plotH);
+    var xI = cx - barW - 1, xE = cx + 1;
+    svg += '<rect class="bar-inc" x="' + xI.toFixed(1) + '" y="' + (baseY - hI).toFixed(1) + '" width="' + barW + '" height="' + hI.toFixed(1) + '" rx="2"/>';
+    svg += '<rect class="bar-exp" x="' + xE.toFixed(1) + '" y="' + (baseY - hE).toFixed(1) + '" width="' + barW + '" height="' + hE.toFixed(1) + '" rx="2"/>';
+    if (d.inc > 0) svg += '<text class="vlab" x="' + (xI + barW / 2).toFixed(1) + '" y="' + Math.max(10, baseY - hI - 4).toFixed(1) + '" text-anchor="middle">' + esc(fmtShort(d.inc)) + '</text>';
+    if (d.exp > 0) svg += '<text class="vlab" x="' + (xE + barW / 2).toFixed(1) + '" y="' + Math.max(10, baseY - hE - 4).toFixed(1) + '" text-anchor="middle">' + esc(fmtShort(d.exp)) + '</text>';
+    var p = d.ym.split('-');
+    svg += '<text class="mlab" x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + MES_CORTO[+p[1] - 1] + ' ' + p[0].slice(2) + '</text>';
+  });
+  svg += '</svg>';
+  return '<div class="card"><h3>Últimos 6 meses</h3>' +
+    '<p class="legend-inline"><span><span class="sw sw-inc"></span>Ingresos</span><span><span class="sw sw-exp"></span>Gastos</span></p>' +
+    svg + '<p class="small">Ingresos y gastos reales por mes (sin transferencias ni ajustes de saldo).</p></div>';
+}
+/* 2a. Top 5 gastos del periodo seleccionado: los 5 movimientos tipo Gastos
+   más grandes. Los ajustes 'Modificar saldo' no son gastos reales y se
+   excluyen (aunque su tipo sea expense). Tocar uno abre su edición. */
+function topExpensesHTML(list) {
+  var top = list.filter(function (t) {
+    if (t.type !== 'expense' || (t.category || '') === 'Modificar saldo') return false;
+    var a = t.accountId ? curAccounts()[t.accountId] : null;
+    return !a || accIncluded(a);
+  }).sort(function (a, b) { return (+b.amount || 0) - (+a.amount || 0); }).slice(0, 5);
+  if (!top.length) return '<div class="card"><h3>Top 5 gastos del periodo</h3><p class="muted">Sin gastos en este periodo.</p></div>';
+  var html = '<div class="card"><h3>Top 5 gastos del periodo</h3>';
+  top.forEach(function (t, i) {
+    html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(t._id) + '\')">' +
+      '<span class="cat"><b>' + (i + 1) + '. ' + esc(t.description || t.category || 'General') + '</b>' +
+      '<span>' + esc(t.category || 'General') + ' · ' + esc(shortDate(dateOnly(t.date))) + ' · ' + esc(accountName(t.accountId)) + '</span></span>' +
+      '<span class="amt expense">' + fmt(t.amount) + '</span></button>';
+  });
+  return html + '</div>';
+}
+/* 2b. Gastos repetidos del periodo. Definición simple: misma descripción
+   normalizada (minúsculas, sin acentos, sin espacios extra) que aparece
+   2 o más veces. Si la descripción está vacía, se agrupa por categoría +
+   importe igual. Tocar un grupo abre el movimiento más reciente de ese
+   grupo (su edición). */
+function normDesc(s) {
+  return normText(s || '').replace(/\s+/g, ' ').trim();
+}
+function repeatedExpensesHTML(list) {
+  var groups = {};
+  list.forEach(function (t) {
+    if (t.type !== 'expense' || (t.category || '') === 'Modificar saldo') return;
+    var a = t.accountId ? curAccounts()[t.accountId] : null;
+    if (a && !accIncluded(a)) return;
+    var d = normDesc(t.description);
+    var key = d ? 'D|' + d : 'C|' + (t.category || 'General') + '|' + (+t.amount || 0).toFixed(2);
+    var g = groups[key];
+    if (!g) {
+      g = groups[key] = {
+        label: d ? (t.description || '').trim() : (t.category || 'General') + ' · ' + fmt(t.amount),
+        count: 0, total: 0, latest: null
+      };
+    }
+    g.count++;
+    g.total += +t.amount || 0;
+    if (!g.latest || String(t.date) >= String(g.latest.date)) g.latest = t;
+  });
+  var arr = Object.keys(groups).map(function (k) { return groups[k]; })
+    .filter(function (g) { return g.count >= 2; })
+    .sort(function (a, b) { return b.total - a.total; })
+    .slice(0, 10);
+  if (!arr.length) return '<div class="card"><h3>Gastos que se repiten</h3><p class="muted">Ningún gasto se repite en este periodo.</p></div>';
+  var html = '<div class="card"><h3>Gastos que se repiten</h3><p class="small">Misma descripción 2 o más veces en el periodo (sin descripción, misma categoría e importe).</p>';
+  arr.forEach(function (g) {
+    html += '<button type="button" class="txrow" onclick="editTx(\'' + esc(g.latest._id) + '\')">' +
+      '<span class="cat"><b>' + esc(g.label) + '</b>' +
+      '<span>' + g.count + (g.count === 1 ? ' vez' : ' veces') + ' en el periodo · último: ' + esc(shortDate(dateOnly(g.latest.date))) + '</span></span>' +
+      '<span class="amt expense">' + fmt(g.total) + '</span></button>';
+  });
+  return html + '</div>';
+}
+/* 3. Evolución del patrimonio: Balance (Capital − A deber) mes a mes,
+   últimos 12 meses, caminando hacia atrás desde los saldos actuales.
+   Capital = suma de saldos de cuentas no-tarjeta; A deber = suma de
+   max(0, −saldo) por tarjeta; solo cuentas visibles y con "Incluir en el
+   Total" (igual que el resumen de Cuentas). El saldo de fin de mes M de
+   una cuenta = saldo actual − movimientos netos de esa cuenta posteriores
+   a M. APROXIMACIÓN: las filas 'Modificar saldo' son saltos de saldo, no
+   flujo real; si al caminar hacia atrás se cruza una, los meses anteriores
+   a ella son una estimación (puntos huecos en la gráfica). La gráfica es
+   una ESTIMACIÓN basada en tus movimientos. */
+function netWorthFromBalances(bals) {
+  var cap = 0, owe = 0;
+  Object.keys(curAccounts()).forEach(function (id) {
+    var a = curAccounts()[id];
+    if (!accVisible(a) || !accIncluded(a)) return;
+    var b = bals[id] || 0;
+    if (a.type === 'credit') owe += Math.max(0, -b);
+    else cap += b;
+  });
+  return { cap: cap, owe: owe, balance: cap - owe };
+}
+function netWorthHistory() {
+  var months = [];
+  for (var i = 11; i >= 0; i--) months.push(shiftMonth(currentMonth, -i));
+  var balsNow = balances();
+  var allTxs = Object.values(curTransactions());
+  return months.map(function (ym) {
+    var end = monthStartEnd(ym).to;
+    var bals = {};
+    var estimated = false;
+    Object.keys(curAccounts()).forEach(function (id) {
+      var after = 0;
+      allTxs.forEach(function (t) {
+        if (t.accountId !== id) return;
+        if (String(dateOnly(t.date)) <= end) return;
+        after += signed(t);
+        if ((t.category || '') === 'Modificar saldo') estimated = true;
+      });
+      bals[id] = (balsNow[id] || 0) - after;
+    });
+    var nw = netWorthFromBalances(bals);
+    return { ym: ym, balance: nw.balance, estimated: estimated };
+  });
+}
+function netWorthHistoryHTML() {
+  var pts = netWorthHistory();
+  var vals = pts.map(function (p) { return p.balance; });
+  var min = Math.min.apply(null, vals), max = Math.max.apply(null, vals);
+  if (min === max) { min -= 1; max += 1; }
+  var pad = Math.max(1, (max - min) * 0.15);
+  min -= pad; max += pad;
+  var W = 360, H = 200, padL = 58, padR = 10, padT = 26, padB = 22;
+  var plotW = W - padL - padR, plotH = H - padT - padB;
+  function X(i) { return padL + (pts.length === 1 ? plotW / 2 : i / (pts.length - 1) * plotW); }
+  function Y(v) { return padT + (1 - (v - min) / (max - min)) * plotH; }
+  var svg = '<svg class="chart line" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Evolución del patrimonio en los últimos 12 meses">';
+  [0, 1, 2].forEach(function (g) {
+    var v = min + (max - min) * g / 2;
+    var y = Y(v);
+    svg += '<line class="grid" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '"/>';
+    svg += '<text class="ylab" x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(v)) + '</text>';
+  });
+  svg += '<polyline class="nw-line" points="' + pts.map(function (p, i) { return X(i).toFixed(1) + ',' + Y(p.balance).toFixed(1); }).join(' ') + '"/>';
+  pts.forEach(function (p, i) {
+    var last = i === pts.length - 1;
+    var cls = last ? 'pt-last' : (p.estimated ? 'pt-est' : 'pt');
+    svg += '<circle class="' + cls + '" cx="' + X(i).toFixed(1) + '" cy="' + Y(p.balance).toFixed(1) + '" r="' + (last ? 5 : 3.5) + '" data-ym="' + esc(p.ym) + '" data-balance="' + Math.round(p.balance * 100) / 100 + '"/>';
+    if (last) svg += '<text class="vlab lastval" x="' + X(i).toFixed(1) + '" y="' + Math.max(12, Y(p.balance) - 10).toFixed(1) + '" text-anchor="end">' + esc(fmtShort(p.balance)) + '</text>';
+    if (i % 2 === 0 || last) {
+      var mp = p.ym.split('-');
+      svg += '<text class="mlab" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + MES_CORTO[+mp[1] - 1] + ' ' + mp[0].slice(2) + '</text>';
+    }
+  });
+  svg += '</svg>';
+  var now = netWorthFromBalances(balances());
+  var anyEst = pts.some(function (p) { return p.estimated; });
+  return '<div class="card wide"><h3>Patrimonio</h3>' +
+    '<p class="small">Balance actual: <b>' + fmt(now.balance) + '</b> (Capital ' + fmt(now.cap) + ' − A deber ' + fmt(now.owe) + ').</p>' +
+    svg +
+    '<p class="small">Estimación basada en tus movimientos: se reconstruye mes a mes desde tus saldos actuales.' +
+    (anyEst ? ' Los puntos huecos son aproximados: hay ajustes de saldo ("Modificar saldo") después de esos meses, y un ajuste rompe la reconstrucción exacta hacia atrás.' : '') +
+    ' El punto más reciente (●) es tu Balance actual.</p></div>';
+}
 function renderStats() {
   var r = statsRange();
   var list = txsInRange(r.from, r.to);
@@ -849,7 +1107,8 @@ function renderStats() {
   }
   var prevList = r.prevFrom ? txsInRange(r.prevFrom, r.prevTo) : null;
   $('statsContent').innerHTML = section('Gastos por categoría', byCat('expense'), 'neg') + section('Ingresos por categoría', byCat('income'), 'pos') +
-    (prevList ? comparisonHTML(sums(list), sums(prevList), r.prevLabel) : '');
+    (prevList ? comparisonHTML(sums(list), sums(prevList), r.prevLabel) : '') +
+    last6MonthsHTML() + topExpensesHTML(list) + repeatedExpensesHTML(list) + netWorthHistoryHTML();
 }
 /* Comparativa periodo actual vs periodo anterior (extra 4, adaptado a la
    ronda dic 2026: semanal/mensual/anual; en periodo personalizado no hay). */
@@ -1314,7 +1573,7 @@ function renderMore() {
     '<button class="btn ghost" type="button" onclick="toggleTheme()">Cambiar a modo ' + (theme === 'dark' ? 'claro' : 'oscuro') + '</button></div>';
 
   html += '<div class="card"><h3>Ayuda</h3>' +
-    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas y usa la búsqueda de arriba para filtrar la lista. Toca un movimiento para editarlo o eliminarlo. En Total toca una categoría para ponerle límite mensual. En Cuentas toca una cuenta para ver su detalle y su saldo por movimiento; el botón ⋯ abre sus opciones y "Gestionar cuentas" permite crear, editar, ocultar y eliminar cuentas. En Estad. elige el periodo (Semanal, Mensual, Anual o Según un período) y ves los pasteles con la comparativa con el periodo anterior. En el Calendario toca un día para ver sus movimientos y agregar un gasto ese día. En Más → Categorías gestionas tus categorías y subcategorías. Tocar la pestaña que ya está activa te regresa al inicio de esa sección. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
+    '<p class="muted">Toca + para agregar un ingreso, un gasto o una transferencia. En Trans. cambia de mes con las flechas y usa la búsqueda de arriba para filtrar la lista; los botones "Cuenta" y "Categoría" filtran el Diario y el Mensual (se combinan con la búsqueda) y "Limpiar" quita los filtros. Toca un movimiento para editarlo o eliminarlo. En Total toca una categoría para ponerle límite mensual. En Cuentas toca una cuenta para ver su detalle y su saldo por movimiento; el botón ⋯ abre sus opciones y "Gestionar cuentas" permite crear, editar, ocultar y eliminar cuentas. En Estad. elige el periodo (Semanal, Mensual, Anual o Según un período) y ves los pasteles con la comparativa con el periodo anterior; abajo están los "Últimos 6 meses" (ingresos vs gastos por mes), el "Top 5 gastos del periodo" y los "Gastos que se repiten", y al final "Patrimonio", la evolución de tu Balance mes a mes en los últimos 12 meses (es una estimación basada en tus movimientos). En el Calendario toca un día para ver sus movimientos y agregar un gasto ese día. En Más → Categorías gestionas tus categorías y subcategorías. Tocar la pestaña que ya está activa te regresa al inicio de esa sección. Todo se guarda en tu cuenta y se sincroniza entre dispositivos.</p></div>';
 
   html += '<div class="card"><button class="btn danger" type="button" onclick="logout()">Cerrar sesión</button></div>';
   $('moreContent').innerHTML = html;

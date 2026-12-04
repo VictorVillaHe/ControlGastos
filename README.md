@@ -336,6 +336,45 @@ El saldo siempre se sigue calculando por suma de movimientos.
   `monthTxsFor(shiftMonth(currentMonth, -1))` + `sums()` filtrado); no se
   ejecutó con datos reales en Firebase.
 
+## Ronda de mejoras v10 (3 dic 2026, sin subir a GitHub aún)
+
+Sin cambios incompatibles al modelo de datos. Caché del service worker: v10.
+
+1. **Gráfica de barras "Últimos 6 meses"** (Estadísticas, después de la
+   comparativa): 6 meses terminando en el mes mostrado, ingresos en azul y
+   gastos en rojo, monto sobre cada barra. Solo flujo real (excluye
+   transferencias y 'Modificar saldo'; respeta "Incluir en el Total"). No
+   está ligada al selector de periodo.
+2. **Top 5 gastos del periodo y Gastos que se repiten** (Estadísticas,
+   dentro del periodo seleccionado): top 5 de movimientos tipo Gastos
+   (excluye 'Modificar saldo'), con categoría/descripción, fecha e importe;
+   repetidos = misma descripción normalizada (minúsculas, sin acentos, sin
+   espacios extra) 2+ veces en el periodo, o categoría + importe igual si
+   la descripción está vacía; máx. 10 grupos, ordenados por importe total
+   desc. Tocar un elemento abre su edición (en repetidos, el más reciente
+   del grupo).
+3. **Patrimonio** (Estadísticas, al final): línea SVG del Balance
+   (Capital − A deber) mes a mes, últimos 12 meses, reconstruida hacia
+   atrás desde los saldos actuales (saldo fin de mes M = saldo actual −
+   movimientos netos posteriores a M; mismas reglas que el resumen de
+   Cuentas). Los meses anteriores a un ajuste 'Modificar saldo' se marcan
+   como estimados (puntos huecos). La app avisa: "Estimación basada en tus
+   movimientos".
+4. **Filtros en Transacciones** (Diario y Mensual): botones "Cuenta" y
+   "Categoría" con el selector propio (bottom sheet, con "Todas" para
+   quitar cada uno) y botón "Limpiar ✕" cuando hay alguno activo; se
+   combinan entre sí y con la búsqueda de texto. En transferencias el
+   filtro por cuenta vale también para la otra pata.
+
+### Verificación de esta ronda
+
+- `node --check` OK en `app.js` y `sw.js`; `CACHE_NAME = 'controlgastos-v10'`.
+- Prueba jsdom (`/tmp/cg-v10-test/test.js`) con 12 meses de datos:
+  **41 comprobaciones, 0 fallos** (barras con valores correctos y sin
+  transferencias ni ajustes; top 5 en orden; repetidos Netflix/Spotify/Comida;
+  patrimonio 12 puntos, último punto = Balance actual; filtros
+  cuenta/categoría/búsqueda combinados y limpiar).
+
 ## Notas
 
 - Sin librerías externas salvo Firebase (gstatic) y SheetJS (CDN, solo al
