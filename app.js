@@ -235,6 +235,17 @@ function accVisible(a) { return !a || a.visible !== false; }
 function accDescription(a) { return (a && a.description) || ''; }
 var ACCOUNT_ICONS = { cash: '💵', bank: '🏦', credit: '💳', savings: '🐷', investment: '📈', loan: '🤝', emoney: '📱', other: '📁' };
 function accountTypeIcon(t) { return ACCOUNT_ICONS[t] || '📁'; }
+/* Icono por categoría (ronda dic 2026 v7): se usa en el selector propio de
+   categorías. Las que no están en la lista usan la etiqueta genérica. */
+var CATEGORY_ICONS = {
+  comida: '🍽️', transporte: '🚗', casa: '🏠', gim: '🏋️', gimnasio: '🏋️',
+  ropa: '👕', vestimenta: '👕', entretenimiento: '🎬', salud: '💚',
+  servicios: '🧾', familia: '👨‍👩‍👧', educacion: '🎓', hospedaje: '🏨',
+  belleza: '💄', plataformas: '📺', perdidos: '❓', inversiones: '📈',
+  morritas: '💕', despensa: '🛒', supermercado: '🛒', otro: '🏷️',
+  general: '🏷️', transferencia: '↔️', 'modificar saldo': '✏️'
+};
+function categoryIcon(name) { return CATEGORY_ICONS[normText(name || '')] || '🏷️'; }
 /* Texto sin acentos y en minúsculas, para la búsqueda rápida. */
 function normText(s) {
   return String(s == null ? '' : s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -401,17 +412,31 @@ function syncTabVisibility() {
     b.classList.toggle('active', b.getAttribute('data-tab') === currentTab);
   });
 }
+/* Opciones del selector propio de cartera (v7). El valor real vive en el
+   <input type="hidden" id="walletSelect"> y la etiqueta en walletSelectBtn. */
+var walletOptions = [];
 function renderWalletSelect() {
-  var sel = $('walletSelect');
-  var cur = sel.value || currentWalletId;
-  var html = '<option value="personal">Mi cartera</option>';
+  var cur = $('walletSelect').value || currentWalletId;
+  walletOptions = [{ value: 'personal', label: 'Mi cartera', icon: '💼' }];
   Object.keys(myWallets).forEach(function (wid) {
     var w = walletData[wid];
-    html += '<option value="' + esc(wid) + '">' + esc((w && w.name) || 'Cartera conjunta') + '</option>';
+    walletOptions.push({ value: wid, label: (w && w.name) || 'Cartera conjunta', icon: '👥' });
   });
-  sel.innerHTML = html;
-  if (Object.keys(myWallets).indexOf(cur) >= 0 || cur === 'personal') sel.value = cur; else sel.value = 'personal';
-  currentWalletId = sel.value;
+  if (Object.keys(myWallets).indexOf(cur) >= 0 || cur === 'personal') currentWalletId = cur; else currentWalletId = 'personal';
+  $('walletSelect').value = currentWalletId;
+  var curOpt = walletOptions.find(function (o) { return o.value === currentWalletId; });
+  setSelectBtnLabel('walletSelectBtn', curOpt ? curOpt.icon + ' ' + curOpt.label : 'Mi cartera');
+}
+function openWalletPicker() {
+  openPicker({
+    title: 'Cartera', options: walletOptions, selected: currentWalletId,
+    searchable: walletOptions.length > 6,
+    onPick: function (v) {
+      $('walletSelect').value = v;
+      currentWalletId = v; accountsView = 'list'; detailAccId = null; openAccMenuId = null;
+      renderWalletSelect(); render();
+    }
+  });
 }
 /* Doble toque en la pestaña activa = "inicio" de esa sección: vuelve a su
    pantalla principal (Trans. → Diario, Estad. → Mensual, Cuentas → lista,
@@ -539,11 +564,13 @@ function renderTrans() {
    como una sola fila "Cuenta A → Cuenta B". */
 function dayGroupHTML(day, dayTxs) {
   var shown = new Set();
-  var html = '<div class="dayhead">' + esc(dayLabel(day)) + '<span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
+  /* Encabezado tocable (ronda dic 2026 v7): abre el formulario en modo
+     Gasto con la fecha de ese día ya precargada. El "+" lo sugiere. */
+  var html = '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + esc(day) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span><span class="sum">' + fmt(dayTxs.reduce(function (a, t) {
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return a; /* respeta "Incluir en el Total" */
     return a + (t.type === 'income' ? +t.amount : t.type === 'expense' ? -t.amount : 0);
-  }, 0)) + '</span></div>';
+  }, 0)) + '</span></button>';
   dayTxs.forEach(function (t) {
     if (isTransfer(t) && t.transferId) {
       if (shown.has(t.transferId)) return;
@@ -635,7 +662,7 @@ function renderDaySheet() {
     '<span class="daysheet-sums"><span class="pos">+' + fmt(s.inc) + '</span> · <span class="neg">−' + fmt(s.exp) + '</span></span></span></div>' +
     '<button class="sheet-nav" type="button" aria-label="Día siguiente" onclick="shiftDayDetail(1)">›</button>' +
     '<button class="backbtn" type="button" aria-label="Cerrar detalle del día" onclick="closeDayDetail()">✕</button></div>' +
-    '<button class="btn" type="button" onclick="openForm(\'expense\', null, \'' + esc(calDay) + '\')">+ Agregar gasto</button>';
+    '<button class="btn" type="button" onclick="openFormWithDate(\'' + esc(calDay) + '\')">+ Agregar gasto</button>';
   if (!txs.length) html += '<p class="muted">Sin movimientos este día.</p>';
   else html += dayGroupHTML(calDay, txs);
   html += '<button class="btn ghost" type="button" onclick="closeDayDetail()">Cerrar</button>';
@@ -988,10 +1015,9 @@ function renderManageAccounts() {
   });
   html += '<div class="card"><h3>Crear cuenta</h3>' +
     '<div class="field"><label for="mgAccName">Nombre</label><input id="mgAccName" type="text" placeholder="Ej. Santander débito"></div>' +
-    '<div class="field"><label for="mgAccType">Tipo</label><select id="mgAccType">' +
-    ['cash', 'bank', 'credit', 'savings', 'investment', 'loan', 'emoney', 'other'].map(function (t) {
-      return '<option value="' + t + '">' + accountTypeLabel(t) + '</option>';
-    }).join('') + '</select></div>' +
+    '<div class="field"><label for="mgAccTypeBtn">Tipo</label>' +
+    '<input type="hidden" id="mgAccType" value="cash">' +
+    '<button type="button" id="mgAccTypeBtn" class="selectbtn" onclick="openMgAccTypePicker()"><span class="selectbtn-label">' + esc(accountTypeIcon('cash') + ' ' + accountTypeLabel('cash')) + '</span><span class="chev">▾</span></button></div>' +
     '<button class="btn" type="button" onclick="createAccount()">Crear cuenta</button></div>';
   $('accountsContent').innerHTML = html;
 }
@@ -1050,7 +1076,9 @@ function renderAccountDetail() {
     var days = Object.keys(byDay).sort().reverse();
     if (!days.length) html += '<div class="card muted">Sin movimientos en este mes.</div>';
     days.forEach(function (day) {
-      html += '<div class="dayhead">' + esc(dayLabel(day)) + '</div>';
+      /* Encabezado tocable (ronda dic 2026 v7): abre el formulario con la
+         fecha de ese día y esta cuenta ya precargadas. */
+      html += '<button type="button" class="dayhead dayhead-btn" onclick="openFormWithDate(\'' + esc(day) + '\', \'' + esc(detailAccId) + '\')" aria-label="Agregar gasto el ' + esc(dayLabel(day)) + ' en ' + esc(a.name) + '">' + esc(dayLabel(day)) + '<span class="dayhead-plus" aria-hidden="true">+</span></button>';
       byDay[day].slice().reverse().forEach(function (t) { html += detailRowHTML(t, runMap); });
     });
   } else if (detailTab === 'monthly') {
@@ -1135,6 +1163,7 @@ function openEditAccount(id) {
   openAccMenuId = null;
   $('accEditTitle').textContent = 'Editar cuenta';
   $('aeType').value = a.type || 'other';
+  syncAeTypeBtn();
   $('aeName').value = a.name || '';
   $('aeInitial').value = String(Math.round((balances()[id] || 0) * 100) / 100);
   $('aeDesc').value = accDescription(a);
@@ -1258,10 +1287,9 @@ function renderMore() {
   if (moreView === 'categories') { renderCategories(); return; }
   var html = '';
   html += '<div class="card"><h3>Moneda</h3>' +
-    '<div class="field"><label for="currencySel">Moneda de la cartera</label>' +
-    '<select id="currencySel">' +
-    ['MXN', 'USD', 'EUR'].map(function (c) { return '<option value="' + c + '"' + (profile.currency === c ? ' selected' : '') + '>' + c + '</option>'; }).join('') +
-    '</select></div>' +
+    '<div class="field"><label for="currencySelBtn">Moneda de la cartera</label>' +
+    '<input type="hidden" id="currencySel" value="' + esc(profile.currency || 'MXN') + '">' +
+    '<button type="button" id="currencySelBtn" class="selectbtn" onclick="openCurrencyPicker()"><span class="selectbtn-label">' + esc(profile.currency || 'MXN') + '</span><span class="chev">▾</span></button></div>' +
     '<p class="small">En esta versión solo cambia el símbolo y la etiqueta: no convierte los montos.</p>' +
     '<button class="btn secondary" type="button" onclick="saveCurrency()">Guardar moneda</button></div>';
 
@@ -1344,12 +1372,24 @@ function renderCategories() {
   });
   html += '<div class="card"><h3>Agregar categoría</h3>' +
     '<div class="field"><label for="newCatName">Nombre</label><input id="newCatName" type="text" placeholder="Ej. Comida"></div>' +
-    '<div class="field"><label for="newCatKind">Tipo</label><select id="newCatKind">' +
-    '<option value="expense"' + (catKindView === 'expense' ? ' selected' : '') + '>Gasto</option>' +
-    '<option value="income"' + (catKindView === 'income' ? ' selected' : '') + '>Ingreso</option></select></div>' +
+    '<div class="field"><label for="newCatKindBtn">Tipo</label>' +
+    '<input type="hidden" id="newCatKind" value="' + (catKindView === 'income' ? 'income' : 'expense') + '">' +
+    '<button type="button" id="newCatKindBtn" class="selectbtn" onclick="openNewCatKindPicker()"><span class="selectbtn-label">' + (catKindView === 'income' ? 'Ingreso' : 'Gasto') + '</span><span class="chev">▾</span></button></div>' +
     '<div class="field"><label for="newCatSubs">Subcategorías (opcional, separadas por coma)</label><input id="newCatSubs" type="text" placeholder="Ej. Súper, Restaurante"></div>' +
     '<button class="btn" type="button" onclick="addCategory()">Agregar categoría</button></div>';
   $('moreContent').innerHTML = html;
+}
+/* Opciones de tipo de categoría nueva (antes era un <select> estático). */
+var CAT_KIND_OPTIONS = [
+  { value: 'expense', label: 'Gasto', icon: '💸' },
+  { value: 'income', label: 'Ingreso', icon: '💰' }
+];
+function catKindLabel(v) { var o = CAT_KIND_OPTIONS.find(function (x) { return x.value === v; }); return o ? o.label : 'Gasto'; }
+function openNewCatKindPicker() {
+  openPicker({
+    title: 'Tipo de categoría', options: CAT_KIND_OPTIONS, selected: $('newCatKind').value || 'expense', searchable: false,
+    onPick: function (v) { $('newCatKind').value = v; setSelectBtnLabel('newCatKindBtn', catKindLabel(v)); }
+  });
 }
 function addCategory() {
   var name = ($('newCatName').value || '').trim();
@@ -1419,6 +1459,18 @@ function removeSubcategory(id, sub) {
     .catch(function (e) { alert('No se pudo quitar la subcategoría: ' + (e.message || e)); });
 }
 
+/* Opciones de moneda (antes era un <select> estático). */
+var CURRENCY_OPTIONS = [
+  { value: 'MXN', label: 'MXN' },
+  { value: 'USD', label: 'USD' },
+  { value: 'EUR', label: 'EUR' }
+];
+function openCurrencyPicker() {
+  openPicker({
+    title: 'Moneda de la cartera', options: CURRENCY_OPTIONS, selected: $('currencySel').value || 'MXN', searchable: false,
+    onPick: function (v) { $('currencySel').value = v; setSelectBtnLabel('currencySelBtn', v); }
+  });
+}
 function saveCurrency() {
   var c = $('currencySel').value;
   fbDb.update(fbDb.ref(db, 'users/' + currentUser.uid + '/profile'), { currency: c })
@@ -1512,6 +1564,94 @@ function categoriesFor(kind) {
   });
   return Object.keys(set).sort();
 }
+/* ---------- Selector propio (bottom sheet, v7) ----------
+   Reemplaza los <select> nativos, que el sistema dibuja como una lista fea
+   con bolitas de radio. Una sola hoja inferior reutilizable, con el mismo
+   estilo que el bottom sheet del detalle de día del Calendario (esquinas
+   redondeadas, tipografía y acento de la app): icono por opción cuando
+   aplica, opción seleccionada con fondo de acento y ✓, y búsqueda para
+   listas largas. Los valores se guardan en los <input type="hidden"> con
+   el mismo id que tenía cada <select>, así el resto del código (que lee
+   .value) no cambia. */
+var pickerCfg = null;      /* {title, options, selected, searchable, onPick} */
+var pickerFiltered = [];   /* opciones visibles tras el filtro de búsqueda */
+function openPicker(cfg) {
+  pickerCfg = cfg;
+  $('pickerTitle').textContent = cfg.title || 'Elige una opción';
+  $('pickerSearch').classList.toggle('hidden', !cfg.searchable);
+  $('pickerSearch').value = '';
+  renderPickerList('');
+  $('pickerSheet').classList.remove('hidden');
+}
+function closePicker() { $('pickerSheet').classList.add('hidden'); pickerCfg = null; pickerFiltered = []; }
+function renderPickerList(q) {
+  if (!pickerCfg) return;
+  var query = normText(q || '');
+  pickerFiltered = (pickerCfg.options || []).filter(function (o) {
+    if (!query) return true;
+    return normText((o.label || '') + ' ' + (o.sub || '')).indexOf(query) >= 0;
+  });
+  $('pickerOptions').innerHTML = pickerFiltered.map(function (o, i) {
+    var sel = o.value === pickerCfg.selected;
+    return '<button type="button" class="pickopt' + (sel ? ' sel' : '') + '" onclick="pickOption(' + i + ')">' +
+      (o.icon ? '<span class="pickopt-ic">' + esc(o.icon) + '</span>' : '') +
+      '<span class="pickopt-label">' + esc(o.label) + (o.sub ? '<span class="pickopt-sub">' + esc(o.sub) + '</span>' : '') + '</span>' +
+      '<span class="pickopt-check" aria-hidden="true">' + (sel ? '✓' : '') + '</span></button>';
+  }).join('') || '<p class="muted">Sin resultados para esa búsqueda.</p>';
+}
+function pickOption(i) {
+  var o = pickerFiltered[i];
+  if (!o || !pickerCfg) return;
+  var cb = pickerCfg.onPick;
+  closePicker();
+  if (cb) cb(o.value);
+}
+/* Pone la etiqueta visible de un botón-selector (el valor real vive en el
+   <input type="hidden"> con el mismo nombre base). */
+function setSelectBtnLabel(btnId, label) {
+  var b = $(btnId);
+  if (!b) return;
+  var span = b.querySelector('.selectbtn-label');
+  if (span) span.textContent = label;
+  else b.textContent = label;
+}
+/* Opciones fijas de "Repetir cada" (antes era un <select> estático). */
+var REPEAT_OPTIONS = [
+  { value: 'none', label: 'Ninguna' },
+  { value: 'daily', label: 'Diaria' },
+  { value: 'weekly', label: 'Semanal' },
+  { value: 'monthly', label: 'Mensual' }
+];
+function repeatLabel(v) { var o = REPEAT_OPTIONS.find(function (x) { return x.value === v; }); return o ? o.label : 'Ninguna'; }
+function syncRepeatBtn() { setSelectBtnLabel('fRepeatBtn', repeatLabel($('fRepeat').value)); }
+function openRepeatPicker() {
+  openPicker({
+    title: 'Repetir cada', options: REPEAT_OPTIONS, selected: $('fRepeat').value || 'none', searchable: false,
+    onPick: function (v) { $('fRepeat').value = v; syncRepeatBtn(); }
+  });
+}
+/* Opciones de tipo de cuenta (antes eran dos <select> estáticos: aeType y
+   mgAccType). Se reutilizan en el modal de editar cuenta y en "Crear cuenta". */
+var ACC_TYPE_OPTIONS = ['cash', 'bank', 'credit', 'savings', 'investment', 'loan', 'emoney', 'other'].map(function (t) {
+  return { value: t, label: accountTypeLabel(t), icon: accountTypeIcon(t) };
+});
+function syncAeTypeBtn() { setSelectBtnLabel('aeTypeBtn', accountTypeLabel($('aeType').value || 'other')); }
+function openAeTypePicker() {
+  openPicker({
+    title: 'Tipo de cuenta', options: ACC_TYPE_OPTIONS, selected: $('aeType').value || 'other', searchable: false,
+    onPick: function (v) { $('aeType').value = v; syncAeTypeBtn(); }
+  });
+}
+function openMgAccTypePicker() {
+  openPicker({
+    title: 'Tipo de cuenta', options: ACC_TYPE_OPTIONS, selected: ($('mgAccType') && $('mgAccType').value) || 'cash', searchable: false,
+    onPick: function (v) {
+      var h = $('mgAccType'); if (!h) return;
+      h.value = v;
+      setSelectBtnLabel('mgAccTypeBtn', accountTypeIcon(v) + ' ' + accountTypeLabel(v));
+    }
+  });
+}
 function openForm(kind, editId, dateISO) {
   formKind = kind || 'expense';
   formEditId = editId || null;
@@ -1528,10 +1668,28 @@ function openForm(kind, editId, dateISO) {
   $('fSubcategory').value = ''; $('fSubNew').value = ''; $('fAmount').value = ''; $('fNote').value = '';
   $('fTag').value = ''; $('fDescription').value = ''; $('fFee').value = '';
   $('fRepeat').value = 'none';
+  syncRepeatBtn();
   $('fNewCategory').value = ''; $('fNewCategory').classList.add('hidden');
   if (editId) fillFormForEdit(editId);
   setFormKind(formKind);
   $('formModal').classList.remove('hidden');
+}
+/* Abrir el formulario en modo Gasto con fecha (y opcionalmente cuenta) ya
+   precargadas (ronda dic 2026 v7). Reutiliza el mecanismo del Calendario
+   (openForm con dateISO): lo usan el encabezado de día del Diario, el del
+   detalle de cuenta y el botón "+ Agregar gasto" del detalle de día.
+   La cuenta precargada queda seleccionada en el grid de cuentas y como
+   origen ("De") si se cambia a Transferencia; al cambiar el tipo, el
+   filtro normal del formulario decide (p. ej. Ingreso excluye tarjetas de
+   crédito y el grid vuelve a la primera cuenta válida). */
+function openFormWithDate(dateISO, accountId) {
+  openForm('expense', null, dateISO);
+  if (accountId && curAccounts()[accountId] && accVisible(curAccounts()[accountId])) {
+    formAccountId = accountId;
+    renderAccountGrid();
+    $('fFrom').value = accountId;
+    refreshTransferSelects();
+  }
 }
 function closeForm() { $('formModal').classList.add('hidden'); formEditId = null; formEditTransferId = null; }
 function fillFormForEdit(id) {
@@ -1575,23 +1733,43 @@ function setFormKind(kind) {
   renderAccountGrid();
   refreshTransferSelects();
 }
+/* Opciones del selector propio de categoría (v7): el valor real vive en el
+   <input type="hidden" id="fCategory"> y la etiqueta visible en fCategoryBtn. */
+var formCategoryOptions = [];
 function refreshCategorySelect() {
-  var sel = $('fCategory');
   if (formKind === 'transfer') {
-    sel.innerHTML = '<option value="Transferencia">Transferencia</option>';
+    formCategoryOptions = [{ value: 'Transferencia', label: 'Transferencia', icon: categoryIcon('Transferencia') }];
+    $('fCategory').value = 'Transferencia';
+    setSelectBtnLabel('fCategoryBtn', 'Transferencia');
     return;
   }
   var cats = categoriesFor(formKind);
-  sel.innerHTML = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
-    '<option value="__new__">Nueva categoría…</option>';
+  var editCat = null;
   if (formEditId && !formEditTransferId) {
     var t = curTransactions()[formEditId];
-    if (t && cats.indexOf(t.category) < 0) {
-      var opt = document.createElement('option');
-      opt.value = t.category; opt.textContent = t.category; opt.selected = true;
-      sel.appendChild(opt);
-    } else if (t) sel.value = t.category;
+    if (t && t.category) editCat = t.category;
   }
+  /* En edición, si la categoría guardada ya no está en la lista gestionada
+     se agrega como opción, así queda seleccionada y visible. */
+  if (editCat && cats.indexOf(editCat) < 0) cats = cats.concat([editCat]);
+  formCategoryOptions = cats.map(function (c) { return { value: c, label: c, icon: categoryIcon(c) }; });
+  formCategoryOptions.push({ value: '__new__', label: 'Nueva categoría…', icon: '➕' });
+  var val = editCat || cats[0] || '__new__';
+  $('fCategory').value = val;
+  setSelectBtnLabel('fCategoryBtn', val === '__new__' ? 'Nueva categoría…' : val);
+}
+function openCategoryPicker() {
+  openPicker({
+    title: formKind === 'income' ? 'Categoría de ingreso' : formKind === 'transfer' ? 'Categoría' : 'Categoría de gasto',
+    options: formCategoryOptions,
+    selected: $('fCategory').value,
+    searchable: true,
+    onPick: function (v) {
+      $('fCategory').value = v;
+      setSelectBtnLabel('fCategoryBtn', v === '__new__' ? 'Nueva categoría…' : v);
+      onCategoryChange();
+    }
+  });
 }
 /* Candidatas del formulario (punto 2): las ocultas nunca aparecen.
    Ingreso: solo cuentas que pueden recibir ingresos (sin tarjetas de crédito,
@@ -1619,16 +1797,36 @@ function renderAccountGrid() {
   }).join('');
 }
 function pickFormAccount(id) { formAccountId = id; renderAccountGrid(); }
+/* Opciones de los selectores propios De/A (v7): el valor real vive en los
+   <input type="hidden" id="fFrom"> / id="fTo"> y la etiqueta en sus botones. */
+var formFromOptions = [], formToOptions = [];
 function refreshTransferSelects() {
   var visible = Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); });
+  var bals = balances();
   var prevFrom = $('fFrom').value, prevTo = $('fTo').value;
   var from = visible.some(function (kv) { return kv[0] === prevFrom; }) ? prevFrom : (visible[0] && visible[0][0]);
   var toCands = visible.filter(function (kv) { return kv[0] !== from; });
   var to = toCands.some(function (kv) { return kv[0] === prevTo; }) ? prevTo : (toCands[0] && toCands[0][0]);
-  $('fFrom').innerHTML = visible.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
+  formFromOptions = visible.map(function (kv) { return { value: kv[0], label: kv[1].name, icon: accountTypeIcon(kv[1].type), sub: fmt(bals[kv[0]] || 0) }; });
+  formToOptions = toCands.map(function (kv) { return { value: kv[0], label: kv[1].name, icon: accountTypeIcon(kv[1].type), sub: fmt(bals[kv[0]] || 0) }; });
   if (from) $('fFrom').value = from;
-  $('fTo').innerHTML = toCands.map(function (kv) { return '<option value="' + esc(kv[0]) + '">' + esc(kv[1].name) + '</option>'; }).join('');
   if (to) $('fTo').value = to;
+  setSelectBtnLabel('fFromBtn', from ? accountName(from) : 'Elige una cuenta');
+  setSelectBtnLabel('fToBtn', to ? accountName(to) : 'Elige una cuenta');
+}
+function openFromPicker() {
+  openPicker({
+    title: 'De (origen)', options: formFromOptions, selected: $('fFrom').value,
+    searchable: formFromOptions.length > 6,
+    onPick: function (v) { $('fFrom').value = v; refreshTransferSelects(); }
+  });
+}
+function openToPicker() {
+  openPicker({
+    title: 'A (destino)', options: formToOptions, selected: $('fTo').value,
+    searchable: formToOptions.length > 6,
+    onPick: function (v) { $('fTo').value = v; refreshTransferSelects(); }
+  });
 }
 function onCategoryChange() {
   $('fNewCategory').classList.toggle('hidden', $('fCategory').value !== '__new__');
@@ -1638,24 +1836,43 @@ function onCategoryChange() {
    subcategorías, selector con ellas + "Escribir otra…" (texto libre); si no
    tiene, campo de texto libre. Una subcategoría escrita en el formulario NO
    se agrega a la lista gestionada: solo se guarda en el movimiento. */
+/* Opciones del selector propio de subcategoría (v7). El <input type="hidden"
+   id="fSubSelect"> conserva su clase 'hidden' como marca de modo: si la
+   tiene, la subcategoría es texto libre (fSubcategory); si no, es el
+   selector propio (fSubSelectBtn). chosenSubcategory() no cambia. */
+var formSubOptions = [];
 function refreshSubcategoryField(keepValue) {
-  var sel = $('fSubSelect'), free = $('fSubcategory'), other = $('fSubNew');
+  var sel = $('fSubSelect'), free = $('fSubcategory'), other = $('fSubNew'), btn = $('fSubSelectBtn');
   var managed = formKind === 'transfer' ? null : categoryByName(chosenCategory(), formKind);
   var subs = managed ? (managed.subcategories || []) : [];
   if (subs.length) {
     var prev = keepValue ? (sel.value || free.value || '') : '';
-    sel.classList.remove('hidden'); free.classList.add('hidden');
-    sel.innerHTML = '<option value="">Sin subcategoría</option>' +
-      subs.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('') +
-      '<option value="__other__">Escribir otra…</option>';
-    if (prev && subs.indexOf(prev) >= 0) { sel.value = prev; other.value = ''; other.classList.add('hidden'); }
-    else if (prev) { sel.value = '__other__'; other.value = prev; other.classList.remove('hidden'); }
-    else { sel.value = ''; other.value = ''; other.classList.add('hidden'); }
+    sel.classList.remove('hidden'); btn.classList.remove('hidden'); free.classList.add('hidden');
+    formSubOptions = [{ value: '', label: 'Sin subcategoría' }]
+      .concat(subs.map(function (s) { return { value: s, label: s }; }))
+      .concat([{ value: '__other__', label: 'Escribir otra…', icon: '✏️' }]);
+    var val;
+    if (prev && subs.indexOf(prev) >= 0) { val = prev; other.value = ''; other.classList.add('hidden'); }
+    else if (prev) { val = '__other__'; other.value = prev; other.classList.remove('hidden'); }
+    else { val = ''; other.value = ''; other.classList.add('hidden'); }
+    sel.value = val;
+    setSelectBtnLabel('fSubSelectBtn', val === '' ? 'Sin subcategoría' : val === '__other__' ? 'Escribir otra…' : val);
   } else {
-    sel.classList.add('hidden'); other.classList.add('hidden');
+    sel.classList.add('hidden'); btn.classList.add('hidden'); other.classList.add('hidden');
     free.classList.remove('hidden');
     if (!keepValue) free.value = '';
   }
+}
+function openSubcategoryPicker() {
+  openPicker({
+    title: 'Subcategoría', options: formSubOptions, selected: $('fSubSelect').value,
+    searchable: formSubOptions.length > 6,
+    onPick: function (v) {
+      $('fSubSelect').value = v;
+      setSelectBtnLabel('fSubSelectBtn', v === '' ? 'Sin subcategoría' : v === '__other__' ? 'Escribir otra…' : v);
+      onSubSelectChange();
+    }
+  });
 }
 function onSubSelectChange() {
   var other = $('fSubNew');
@@ -1999,7 +2216,7 @@ function wireUp() {
   $('btnEmail').addEventListener('click', loginEmail);
   $('btnRegister').addEventListener('click', registerEmail);
   $('btnReset').addEventListener('click', resetPassword);
-  $('walletSelect').addEventListener('change', function (e) { currentWalletId = e.target.value; accountsView = 'list'; detailAccId = null; openAccMenuId = null; render(); });
+  $('walletSelectBtn').addEventListener('click', openWalletPicker);
   $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
   $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
@@ -2016,14 +2233,21 @@ function wireUp() {
   $('ftIncome').addEventListener('click', function () { setFormKind('income'); });
   $('ftExpense').addEventListener('click', function () { setFormKind('expense'); });
   $('ftTransfer').addEventListener('click', function () { setFormKind('transfer'); });
-  $('fCategory').addEventListener('change', onCategoryChange);
-  $('fSubSelect').addEventListener('change', onSubSelectChange);
+  /* Selector propio (v7): los botones abren la hoja; el fondo y la ✕ la cierran. */
+  $('pickerSheet').addEventListener('click', function (e) { if (e.target === $('pickerSheet')) closePicker(); });
+  $('pickerClose').addEventListener('click', closePicker);
+  $('pickerSearch').addEventListener('input', function (e) { renderPickerList(e.target.value); });
+  $('fCategoryBtn').addEventListener('click', openCategoryPicker);
+  $('fSubSelectBtn').addEventListener('click', openSubcategoryPicker);
+  $('fFromBtn').addEventListener('click', openFromPicker);
+  $('fToBtn').addEventListener('click', openToPicker);
+  $('fRepeatBtn').addEventListener('click', openRepeatPicker);
+  $('aeTypeBtn').addEventListener('click', openAeTypePicker);
   $('fPhoto').addEventListener('change', onPhotoChange);
   $('btnSave').addEventListener('click', function () { saveForm(false); });
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
   $('btnCancelForm').addEventListener('click', closeForm);
   $('btnCloseForm').addEventListener('click', closeForm);
-  $('fFrom').addEventListener('change', refreshTransferSelects);
   $('transSearch').addEventListener('input', function (e) { transSearchQuery = e.target.value; renderTrans(); });
   $('btnCloseAccEdit').addEventListener('click', closeAccEdit);
   $('btnSaveAccEdit').addEventListener('click', saveAccountEdit);

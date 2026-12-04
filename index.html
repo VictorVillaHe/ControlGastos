@@ -33,7 +33,8 @@
   <header class="topbar">
     <h1>ControlGastos</h1>
     <div class="row">
-      <select id="walletSelect" aria-label="Cartera"></select>
+      <input type="hidden" id="walletSelect" value="personal">
+      <button type="button" id="walletSelectBtn" class="selectbtn walletbtn" aria-label="Cartera"><span class="selectbtn-label">Mi cartera</span><span class="chev">▾</span></button>
       <span id="userChip" class="userchip"></span>
     </div>
   </header>
@@ -101,21 +102,25 @@
       <div id="fAccountGrid" class="accgrid"></div>
     </div>
     <div class="field hidden" id="fFromField">
-      <label for="fFrom">De</label>
-      <select id="fFrom"></select>
+      <label for="fFromBtn">De</label>
+      <input type="hidden" id="fFrom">
+      <button type="button" id="fFromBtn" class="selectbtn"><span class="selectbtn-label"></span><span class="chev">▾</span></button>
     </div>
     <div class="field hidden" id="fToField">
-      <label for="fTo">A</label>
-      <select id="fTo"></select>
+      <label for="fToBtn">A</label>
+      <input type="hidden" id="fTo">
+      <button type="button" id="fToBtn" class="selectbtn"><span class="selectbtn-label"></span><span class="chev">▾</span></button>
     </div>
     <div class="field">
-      <label for="fCategory">Categoría</label>
-      <select id="fCategory"></select>
+      <label for="fCategoryBtn">Categoría</label>
+      <input type="hidden" id="fCategory">
+      <button type="button" id="fCategoryBtn" class="selectbtn"><span class="selectbtn-label"></span><span class="chev">▾</span></button>
       <input id="fNewCategory" type="text" placeholder="Escribe una categoría nueva" class="hidden" style="margin-top:6px">
     </div>
     <div class="field" id="fSubField">
       <label for="fSubcategory">Subcategoría</label>
-      <select id="fSubSelect" class="hidden"></select>
+      <input type="hidden" id="fSubSelect" class="hidden">
+      <button type="button" id="fSubSelectBtn" class="selectbtn hidden"><span class="selectbtn-label"></span><span class="chev">▾</span></button>
       <input id="fSubcategory" type="text" placeholder="Opcional">
       <input id="fSubNew" type="text" placeholder="Escribe la subcategoría" class="hidden" style="margin-top:6px">
     </div>
@@ -145,13 +150,9 @@
       <img id="fPhotoPreview" class="hidden" alt="Foto del movimiento" style="max-width:100%;border-radius:8px;margin-top:8px">
     </div>
     <div class="field">
-      <label for="fRepeat">Repetir cada</label>
-      <select id="fRepeat">
-        <option value="none">Ninguna</option>
-        <option value="daily">Diaria</option>
-        <option value="weekly">Semanal</option>
-        <option value="monthly">Mensual</option>
-      </select>
+      <label for="fRepeatBtn">Repetir cada</label>
+      <input type="hidden" id="fRepeat" value="none">
+      <button type="button" id="fRepeatBtn" class="selectbtn"><span class="selectbtn-label">Ninguna</span><span class="chev">▾</span></button>
     </div>
     <div class="btnrow">
       <button id="btnSave" class="btn" type="button">Guardar</button>
@@ -171,17 +172,9 @@
       <h2 id="accEditTitle">Editar cuenta</h2>
     </div>
     <div class="field">
-      <label for="aeType">Tipo</label>
-      <select id="aeType">
-        <option value="cash">Efectivo</option>
-        <option value="bank">Banco</option>
-        <option value="credit">Tarjeta de crédito</option>
-        <option value="savings">Ahorro</option>
-        <option value="investment">Inversión</option>
-        <option value="loan">Préstamos</option>
-        <option value="emoney">Pago electrónico</option>
-        <option value="other">Otra</option>
-      </select>
+      <label for="aeTypeBtn">Tipo</label>
+      <input type="hidden" id="aeType">
+      <button type="button" id="aeTypeBtn" class="selectbtn"><span class="selectbtn-label"></span><span class="chev">▾</span></button>
     </div>
     <div class="field">
       <label for="aeName">Nombre</label>
@@ -234,6 +227,18 @@
 <div id="daySheet" class="sheet-back hidden">
   <div class="sheet">
     <div id="daySheetContent"></div>
+  </div>
+</div>
+
+<!-- ============ SELECTOR PROPIO (bottom sheet, v7) ============ -->
+<div id="pickerSheet" class="sheet-back hidden">
+  <div class="sheet picker-sheet">
+    <div class="picker-head">
+      <h3 id="pickerTitle">Elige una opción</h3>
+      <button id="pickerClose" class="backbtn" type="button" aria-label="Cerrar selector">✕</button>
+    </div>
+    <input id="pickerSearch" class="searchbar hidden" type="search" placeholder="Buscar…" autocomplete="off">
+    <div id="pickerOptions" class="picker-options"></div>
   </div>
 </div>
 

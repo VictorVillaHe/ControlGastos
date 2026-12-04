@@ -428,3 +428,55 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
   .sheet { max-width: 640px; border-radius: 16px; }
   .sheet-back { align-items: center; }
 }
+
+/* ===== Ronda dic 2026 (v7) ===== */
+
+/* 1. Encabezado de día tocable (Diario y detalle de cuenta): abre el
+   formulario con esa fecha precargada. El "+" indica que se puede
+   agregar un gasto ese día. */
+button.dayhead {
+  display: block; width: 100%; text-align: left;
+  background: none; border: none; padding: 0;
+  color: var(--text); font-family: inherit;
+}
+button.dayhead:active { opacity: .65; }
+.dayhead .dayhead-plus {
+  float: right; margin-left: 8px;
+  width: 18px; height: 18px; line-height: 17px; text-align: center;
+  border-radius: 50%; background: var(--accent); color: #fff;
+  font-size: 14px; font-weight: 700;
+}
+
+/* 2. Botón-selector propio (reemplaza al <select> nativo): se ve como un
+   campo del formulario, con chevron a la derecha. Usa las variables de
+   tema, así funciona en modo claro y oscuro. */
+.selectbtn {
+  width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 15px; text-align: left;
+  display: flex; align-items: center; gap: 8px;
+}
+.selectbtn .selectbtn-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.selectbtn .chev { color: var(--muted); font-size: 13px; flex-shrink: 0; }
+.topbar .selectbtn.walletbtn {
+  flex: 1; padding: 7px 10px; font-size: 14px;
+  background: #fff; color: #222; border-color: #555;
+}
+
+/* Hoja del selector propio: misma base que el bottom sheet del día. */
+.picker-sheet { padding-bottom: 16px; }
+.picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.picker-head h3 { flex: 1; margin: 0; font-size: 16px; }
+#pickerSearch { margin-bottom: 10px; }
+.picker-options { display: flex; flex-direction: column; gap: 4px; }
+.pickopt {
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 11px 12px; width: 100%; text-align: left; color: var(--text); font-size: 15px;
+}
+.pickopt .pickopt-ic { font-size: 19px; width: 26px; text-align: center; flex-shrink: 0; }
+.pickopt-label { flex: 1; min-width: 0; }
+.pickopt-sub { display: block; font-size: 12px; color: var(--muted); margin-top: 1px; }
+.pickopt-check { color: var(--accent); font-weight: 700; font-size: 17px; width: 20px; text-align: right; flex-shrink: 0; }
+.pickopt.sel { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.pickopt.sel .pickopt-sub { color: rgba(255,255,255,.85); }
+.pickopt.sel .pickopt-check { color: #fff; }
