@@ -18,9 +18,9 @@ function escJsAttr(s) {
     .replace(/\r/g, '\\r')
     .replace(/\n/g, '\\n'));
 }
-/* v16: parseo robusto de importes (soporta separadores de miles y coma decimal) */
+/* v16/v17: parseo robusto de importes (soporta símbolos de moneda, miles y coma decimal) */
 function parseAmount(raw) {
-  var s = String(raw == null ? '' : raw).trim().replace(/\s+/g, '');
+  var s = String(raw == null ? '' : raw).replace(/US\$|[$€]/g, '').trim().replace(/\s+/g, '');
   if (!s) return NaN;
   var lastComma = s.lastIndexOf(',');
   var lastDot = s.lastIndexOf('.');
@@ -103,9 +103,14 @@ var dataLoaded = { accounts: false, transactions: false, categories: false, recu
 var profile = { name: '', email: '', currency: 'MXN' };
 var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {};
 var categories = {}; /* users/{uid}/categories — gestionadas por el usuario */
-var categoriesSeedAttempted = false;
-var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions} */
-var walletListeners = {};
+var categoriesSeededWallets = {}; /* walletId -> true (siembra una vez por cartera) */
+var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions, budgets, categories, recurring} */
+var walletListeners = {}; /* walletId -> función unsubscribe */
+var activeWalletListenerId = null;
+var txDeltaUnsub = null;
+var bgOfflineTimer = null;
+var lastFullSyncAt = 0;
+var FULL_SYNC_TTL_MS = 24 * 60 * 60 * 1000; /* v17: sync completo automático cada 24h; en el día usa sync delta */
 var currentWalletId = 'personal';
 var currentTab = 'accounts'; /* Ronda dic 2026 (4): la app abre en Cuentas */
 var transView = 'daily';
@@ -205,7 +210,7 @@ function restoreUIState() {
   if (['daily', 'monthly', 'yearly'].indexOf(s.detailTab) >= 0) detailTab = s.detailTab;
   if (isYM(s.detailMonth)) detailMonth = s.detailMonth;
   if (typeof s.detailYear === 'string' && /^\d{4}$/.test(s.detailYear)) detailYear = s.detailYear;
-  if (['main', 'categories'].indexOf(s.moreView) >= 0) moreView = s.moreView;
+  if (['main', 'categories', 'wallets'].indexOf(s.moreView) >= 0) moreView = s.moreView;
   if (s.catKindView === 'expense' || s.catKindView === 'income') catKindView = s.catKindView;
   /* Un detalle de cuenta sin cuenta no tiene sentido (y renderAccountDetail
      ya vuelve solo a la lista si la cuenta ya no existe). */
@@ -226,7 +231,48 @@ var CURRENCY_SYMBOLS = { MXN: '$', USD: 'US$', EUR: '€' };
 function currencySymbol() { return CURRENCY_SYMBOLS[profile.currency] || '$'; }
 function fmt(n) {
   var v = Number(n || 0);
+  if (Math.abs(v) < 0.005) v = 0; /* v17: evita mostrar "$ -0.00" */
   return currencySymbol() + ' ' + v.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+/* v17: formateo en vivo de campos de importe con símbolo de moneda y miles */
+function formatCurrencyValue(n) {
+  var v = Number(n);
+  if (!isFinite(v)) return '';
+  if (Math.abs(v) < 0.005) v = 0;
+  return currencySymbol() + ' ' + v.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function formatCurrencyText(raw, finalize) {
+  var s = String(raw == null ? '' : raw).replace(/US\$|[$€\s]/g, '');
+  if (!s) return '';
+  /* Permitir coma como decimal si no hay punto y solo tiene 0-2 dígitos tras la última coma */
+  if (s.indexOf('.') < 0 && s.indexOf(',') >= 0) {
+    var partsC = s.split(',');
+    if (partsC.length === 2 && partsC[1].length <= 2) s = partsC[0] + '.' + partsC[1];
+  }
+  s = s.replace(/[^\d.]/g, '');
+  if (!s) return '';
+  var dotIdx = s.indexOf('.');
+  var intPart = dotIdx >= 0 ? s.slice(0, dotIdx) : s;
+  var decPart = dotIdx >= 0 ? s.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2) : null;
+  intPart = intPart.replace(/^0+(?=\d)/, '') || '0';
+  var intFormatted = Number(intPart).toLocaleString('es-MX');
+  var prefix = currencySymbol() + ' ';
+  if (finalize) {
+    var num = parseFloat(intPart + (decPart !== null ? '.' + decPart : ''));
+    return isFinite(num) ? formatCurrencyValue(num) : '';
+  }
+  if (decPart !== null) return prefix + intFormatted + '.' + decPart;
+  return prefix + intFormatted;
+}
+function formatCurrencyInput(el, finalize) {
+  if (!el) return;
+  var oldVal = el.value;
+  var formatted = formatCurrencyText(oldVal, finalize);
+  if (formatted === oldVal) return;
+  el.value = formatted;
+  if (!finalize && document.activeElement === el && el.setSelectionRange) {
+    try { el.setSelectionRange(formatted.length, formatted.length); } catch (e) { /* noop */ }
+  }
 }
 function configMissing() {
   var c = window.FIREBASE_CONFIG;
@@ -355,6 +401,9 @@ async function initFirebase() {
 async function ensureUser() {
   if (!navigator.onLine || !fbReady) return;
   var u = currentUser;
+  var sig = u.uid + '|' + (u.email || '').toLowerCase();
+  var cachedSig = await metaGet('ensuredUserSig');
+  if (cachedSig === sig) return; /* v17: evita lecturas/escrituras redundantes en cada recarga */
   var snap = await fbDb.get(fbDb.ref(db, 'users/' + u.uid + '/profile'));
   if (!snap.exists()) {
     var prof = { name: u.displayName || '', email: u.email || '', currency: 'MXN', createdAt: Date.now() };
@@ -364,6 +413,7 @@ async function ensureUser() {
     var key = u.email.toLowerCase().replace(/\./g, ',');
     await fbDb.set(fbDb.ref(db, 'usersByEmail/' + key), u.uid);
   }
+  metaPut('ensuredUserSig', sig);
 }
 
 /* ---------- v14: modo offline-first (IndexedDB + cola de sincronización) ----------
@@ -437,8 +487,8 @@ function cleanForStore(obj) {
     if (!map) return;
     Object.values(map).forEach(function (r) { if (r && typeof r === 'object') delete r._id; });
   };
-  if (c.accounts || c.transactions || c.budgets || c.recurring) {
-    strip(c.accounts); strip(c.transactions); strip(c.budgets); strip(c.recurring);
+  if (c.accounts || c.transactions || c.budgets || c.recurring || c.categories) {
+    strip(c.accounts); strip(c.transactions); strip(c.budgets); strip(c.recurring); strip(c.categories);
   } else {
     strip(c);
   }
@@ -494,9 +544,10 @@ async function loadLocalState() {
     });
     tombstones = (await metaGet('tombstones')) || {};
     lastSyncAt = (await metaGet('lastSyncAt')) || 0;
+    lastFullSyncAt = (await metaGet('lastFullSyncAt')) || 0;
     outboxCount = (await idbAllKeys('outbox')).length + memOutbox.length;
     Object.keys(myWallets).forEach(function (wid) {
-      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
+      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
     });
     /* Carteras guardadas de otra sesión que ya no son mías: fuera. */
     Object.keys(walletData).forEach(function (wid) {
@@ -803,7 +854,7 @@ function mergeProfile(remote) {
   return { ...base, ...profile };
 }
 function mergeWallet(wid, remote) {
-  var local = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
+  var local = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
   var members = outboxCount > 0
     ? { ...(local.members || {}), ...(remote.members || {}) }
     : { ...(remote.members || {}) };
@@ -814,6 +865,7 @@ function mergeWallet(wid, remote) {
     accounts: mergeCollection('wallets/' + wid + '/accounts', local.accounts, remote.accounts),
     transactions: mergeCollection('wallets/' + wid + '/transactions', local.transactions, remote.transactions),
     budgets: mergeCollection('wallets/' + wid + '/budgets', local.budgets, remote.budgets),
+    categories: mergeCollection('wallets/' + wid + '/categories', local.categories, remote.categories),
     recurring: mergeCollection('wallets/' + wid + '/recurring', local.recurring, remote.recurring)
   };
   if (remote.createdAt) merged.createdAt = remote.createdAt;
@@ -876,6 +928,8 @@ function curTransactions() {
   return currentWalletId === 'personal' ? transactions : ((walletData[currentWalletId] || {}).transactions || {});
 }
 function curBudgets() { return currentWalletId === 'personal' ? budgets : ((walletData[currentWalletId] || {}).budgets || {}); }
+function curCategories() { return currentWalletId === 'personal' ? categories : ((walletData[currentWalletId] || {}).categories || {}); }
+function curRecurring() { return currentWalletId === 'personal' ? recurring : ((walletData[currentWalletId] || {}).recurring || {}); }
 function accountName(id) {
   var a = curAccounts()[id];
   return a ? a.name : 'Sin cuenta';
@@ -912,6 +966,113 @@ function balances() {
   });
   return out;
 }
+/* v17: optimización de tráfico Firebase RTDB:
+   - transactions usa sincronización delta (orderByChild('updatedAt') + startAt) cuando ya hay caché local fresca (<24h),
+     evitando descargar todo el historial en cada recarga.
+   - carteras compartidas se cargan bajo demanda: solo se suscribe en vivo la cartera activa, y el resto consulta
+     solo nombre/ownerUid ligero si no está en caché. */
+function attachPersonalTxDelta(base) {
+  if (txDeltaUnsub) { try { txDeltaUnsub(); } catch (e) { /* noop */ } txDeltaUnsub = null; }
+  if (!fbDb || !db) return;
+  var txRef = fbDb.ref(db, base + '/transactions');
+  if (fbDb.query && fbDb.orderByChild && fbDb.startAt && fbDb.onChildAdded && fbDb.onChildChanged) {
+    var since = Math.max(0, (lastSyncAt || lastFullSyncAt || Date.now()) - 120000);
+    var q = fbDb.query(txRef, fbDb.orderByChild('updatedAt'), fbDb.startAt(since));
+    var applyDelta = function (snap) {
+      var id = snap.key, r = snap.val();
+      if (!id || !r || typeof r !== 'object') return;
+      var tomb = tombstones[tombKey(base + '/transactions', id)] || 0;
+      if (tomb && tomb >= recordUpdatedAt(r)) return;
+      var l = transactions[id];
+      if (l && recordUpdatedAt(l) > recordUpdatedAt(r)) return;
+      transactions[id] = r;
+      persistColl(base + '/transactions');
+      render();
+    };
+    var unsub1 = fbDb.onChildAdded(q, applyDelta);
+    var unsub2 = fbDb.onChildChanged(q, applyDelta);
+    txDeltaUnsub = function () {
+      if (typeof unsub1 === 'function') unsub1();
+      if (typeof unsub2 === 'function') unsub2();
+    };
+  } else {
+    var unsub = fbDb.onValue(txRef, function (s) {
+      transactions = mergeCollection(base + '/transactions', transactions, s.val() || {});
+      dataLoaded.transactions = true;
+      persistColl(base + '/transactions');
+      ensureCategoriesSeeded();
+      render();
+      if (dataLoaded.recurring) generateRecurring('personal');
+    });
+    txDeltaUnsub = typeof unsub === 'function' ? unsub : null;
+  }
+}
+async function syncPersonalTransactionsFull(base) {
+  if (!fbDb || !db || !navigator.onLine) return;
+  try {
+    var snap = await fbDb.get(fbDb.ref(db, base + '/transactions'));
+    transactions = mergeCollection(base + '/transactions', transactions, snap.val() || {});
+    dataLoaded.transactions = true;
+    lastFullSyncAt = Date.now();
+    metaPut('lastFullSyncAt', lastFullSyncAt);
+    persistColl(base + '/transactions');
+    ensureCategoriesSeeded();
+    render();
+    if (dataLoaded.recurring) generateRecurring('personal');
+  } catch (e) {
+    console.warn('Error en sincronización completa de movimientos:', e);
+  }
+}
+async function forceFullSync() {
+  if (!currentUser || !fbReady || !navigator.onLine) { updateSyncUI(); return; }
+  syncing = true; updateSyncUI();
+  try {
+    await flushOutbox();
+    var base = 'users/' + currentUser.uid;
+    await syncPersonalTransactionsFull(base);
+    attachPersonalTxDelta(base);
+    if (currentWalletId !== 'personal') {
+      detachWalletListener(currentWalletId);
+      attachWalletListener(currentWalletId);
+    }
+  } finally {
+    syncing = false; updateSyncUI();
+  }
+}
+function fetchWalletMetaLite(wid) {
+  if (!fbDb || !db || !navigator.onLine) return;
+  if (walletData[wid] && walletData[wid].name && walletData[wid].ownerUid) return;
+  Promise.all([
+    fbDb.get(fbDb.ref(db, 'wallets/' + wid + '/name')),
+    fbDb.get(fbDb.ref(db, 'wallets/' + wid + '/ownerUid'))
+  ]).then(function (snaps) {
+    var name = snaps[0].val();
+    var ownerUid = snaps[1].val();
+    if (!name && !ownerUid) return;
+    walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
+    if (name) walletData[wid].name = name;
+    if (ownerUid) walletData[wid].ownerUid = ownerUid;
+    persistColl('wallets/' + wid);
+    renderWalletSelect();
+    if (currentTab === 'more' && moreView === 'wallets') render();
+  }).catch(function () { /* noop */ });
+}
+function detachWalletListener(wid) {
+  if (!wid) return;
+  if (typeof walletListeners[wid] === 'function') {
+    try { walletListeners[wid](); } catch (e) { /* noop */ }
+  }
+  delete walletListeners[wid];
+  if (activeWalletListenerId === wid) activeWalletListenerId = null;
+}
+function syncActiveWalletListener() {
+  if (activeWalletListenerId && activeWalletListenerId !== currentWalletId) {
+    detachWalletListener(activeWalletListenerId);
+  }
+  if (currentWalletId !== 'personal' && myWallets[currentWalletId]) {
+    attachWalletListener(currentWalletId);
+  }
+}
 function attachListeners() {
   if (listenersOn || !currentUser) return;
   listenersOn = true;
@@ -921,13 +1082,14 @@ function attachListeners() {
     render();
   });
   fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = mergeCollection(base + '/accounts', accounts, s.val() || {}); dataLoaded.accounts = true; persistColl(base + '/accounts'); render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/transactions'), function (s) {
-    transactions = mergeCollection(base + '/transactions', transactions, s.val() || {}); dataLoaded.transactions = true;
-    persistColl(base + '/transactions');
-    ensureCategoriesSeeded();
-    render();
-    if (dataLoaded.recurring) generateRecurring('personal');
-  });
+  /* v17: si hay caché local fresca (<24h), usar solo consulta delta por updatedAt */
+  var hasFreshCache = Object.keys(transactions).length > 0 && lastFullSyncAt > 0 && (Date.now() - lastFullSyncAt) < FULL_SYNC_TTL_MS;
+  if (hasFreshCache) {
+    dataLoaded.transactions = true;
+    attachPersonalTxDelta(base);
+  } else {
+    syncPersonalTransactionsFull(base).then(function () { attachPersonalTxDelta(base); });
+  }
   fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = mergeCollection(base + '/budgets', budgets, s.val() || {}); persistColl(base + '/budgets'); render(); });
   fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = mergeCollection(base + '/categories', categories, s.val() || {}); dataLoaded.categories = true; ensureCategoriesSeeded(); persistColl(base + '/categories'); render(); });
   fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) {
@@ -941,38 +1103,53 @@ function attachListeners() {
     persistColl(base + '/myWallets');
     Object.keys(walletData).forEach(function (wid) {
       if (!myWallets[wid]) {
+        detachWalletListener(wid);
         delete walletData[wid];
-        delete walletListeners[wid];
         if (currentWalletId === wid) currentWalletId = 'personal';
       }
     });
-    Object.keys(myWallets).forEach(attachWalletListener);
+    Object.keys(myWallets).forEach(function (wid) {
+      if (wid === currentWalletId) attachWalletListener(wid);
+      else fetchWalletMetaLite(wid);
+    });
     renderWalletSelect(); render();
   });
 }
 function attachWalletListener(wid) {
   if (walletListeners[wid]) return;
-  walletListeners[wid] = true;
-  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, recurring: {} };
-  fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
+  activeWalletListenerId = wid;
+  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
+  var unsub = fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
     var d = s.val();
-    if (!d) return;
+    if (!d) {
+      /* Cartera eliminada remotamente */
+      detachWalletListener(wid);
+      delete walletData[wid];
+      delete myWallets[wid];
+      if (currentWalletId === wid) currentWalletId = 'personal';
+      idbDelete('collections', 'wallets/' + wid);
+      if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
+      renderWalletSelect(); render();
+      return;
+    }
     walletData[wid] = mergeWallet(wid, d);
     persistColl('wallets/' + wid);
+    ensureCategoriesSeeded();
     generateRecurring(wid);
     renderWalletSelect(); render();
   }, function (err) {
     console.warn('Sin acceso a cartera ' + wid + ':', err && (err.message || err.code || err));
     if (err && (err.code === 'PERMISSION_DENIED' || /permission_denied/i.test(String(err)))) {
+      detachWalletListener(wid);
       delete walletData[wid];
       delete myWallets[wid];
-      delete walletListeners[wid];
       if (currentWalletId === wid) currentWalletId = 'personal';
       idbDelete('collections', 'wallets/' + wid);
       if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
       renderWalletSelect(); render();
     }
   });
+  walletListeners[wid] = typeof unsub === 'function' ? unsub : true;
 }
 
 /* ---------- Categorías gestionadas (ronda dic 2026, punto 1) ----------
@@ -1010,16 +1187,18 @@ function deriveCategoriesFromTransactions(txs) {
   return out;
 }
 function ensureCategoriesSeeded() {
-  if (categoriesSeedAttempted || !fbReady || !currentUser) return;
-  if (!dataLoaded.transactions || !dataLoaded.categories) return;
-  categoriesSeedAttempted = true; /* se intente o no: solo una vez por sesión */
-  if (Object.keys(categories).length > 0) return; /* ya hay categorías gestionadas */
-  var seeded = deriveCategoriesFromTransactions(transactions);
+  if (!fbReady || !currentUser) return;
+  var wid = currentWalletId;
+  if (categoriesSeededWallets[wid]) return;
+  if (wid === 'personal' && (!dataLoaded.transactions || !dataLoaded.categories)) return;
+  categoriesSeededWallets[wid] = true;
+  if (Object.keys(curCategories()).length > 0) return;
+  var seeded = deriveCategoriesFromTransactions(curTransactions());
   if (!Object.keys(seeded).length) return;
-  dbSet('users/' + currentUser.uid + '/categories', seeded);
+  dbSet(basePath() + '/categories', seeded);
 }
 function sortedCategories(kind) {
-  return Object.entries(categories).map(function (kv) { var c = kv[1]; c._id = kv[0]; return c; })
+  return Object.entries(curCategories()).map(function (kv) { var c = kv[1]; c._id = kv[0]; return c; })
     .filter(function (c) { return c && c.kind === kind && c.name !== 'Modificar saldo'; })
     .sort(function (a, b) { return (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name)); });
 }
@@ -1031,7 +1210,7 @@ function categoryByName(name, kind) {
 }
 function countCategoryTxs(name, kind) {
   var type = kind === 'income' ? 'income' : 'expense';
-  return Object.values(transactions).filter(function (t) { return t.type === type && (t.category || '') === name; }).length;
+  return Object.values(curTransactions()).filter(function (t) { return t.type === type && (t.category || '') === name; }).length;
 }
 
 /* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
@@ -1125,6 +1304,7 @@ function openWalletPicker() {
     onPick: function (v) {
       $('walletSelect').value = v;
       currentWalletId = v; accountsView = 'list'; detailAccId = null; openAccMenuId = null;
+      syncActiveWalletListener();
       renderWalletSelect(); render();
     }
   });
@@ -2222,15 +2402,13 @@ function renderAccountsList() {
     } else {
       groupTotalHTML = '<b class="accgroup-total">' + fmt(groupTotal) + '</b>';
     }
-    html += '<div class="accgroup-head" onclick="toggleAccGroup(\'' + esc(t) + '\')"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
+    html += '<div class="accgroup"><div class="accgroup-head" onclick="toggleAccGroup(\'' + escJsAttr(t) + '\')"><span class="accgroup-ic">' + accountTypeIcon(t) + '</span>' +
       '<span class="accgroup-name">' + esc(accountTypeLabel(t)) + '</span>' +
       '<span class="accgroup-meta">' + list.length + (list.length === 1 ? ' cuenta' : ' cuentas') + '</span>' +
       groupTotalHTML + '<span class="collapse-chev">' + (collapsedGroups[t] ? '▸' : '▾') + '</span></div>' +
       '<div class="accgroup-rows' + (collapsedGroups[t] ? ' collapsed' : '') + '">';
     list.forEach(function (a) {
       var bal = bals[a._id] || 0;
-      /* Tarjeta de crédito: UNA sola cifra, "Saldo a pagar: $ X" en rojo
-         (positivo); sin el saldo negativo aparte (ronda dic 2026, punto 3). */
       var balHTML = t === 'credit'
         ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
         : '<div class="bal">' + fmt(bal) + '</div>';
@@ -2241,7 +2419,7 @@ function renderAccountsList() {
         '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + aid + '\')">⋯</button>' +
         accMenuHTML(a._id, a) + '</div></div>';
     });
-    html += '</div>';
+    html += '</div></div>';
   });
   $('accountsContent').innerHTML = html;
 }
@@ -2568,6 +2746,7 @@ async function exportExcel() {
 /* ---------- Más (ajustes, respaldo, carteras) ---------- */
 function renderMore() {
   if (moreView === 'categories') { renderCategories(); return; }
+  if (moreView === 'wallets') { renderWalletsManager(); return; }
   var html = '';
   html += '<div class="card"><h3>Moneda</h3>' +
     '<div class="field"><label for="currencySelBtn">Moneda de la cartera</label>' +
@@ -2580,12 +2759,10 @@ function renderMore() {
     '<p class="muted">Gestiona las categorías y subcategorías de tus ingresos y gastos. Son las que aparecen en el formulario de movimientos.</p>' +
     '<button class="btn secondary" type="button" onclick="showCategories()">Gestionar categorías</button></div>';
 
-  html += '<div class="card"><h3>Cartera conjunta</h3>' +
-    '<p class="muted">Comparte una cartera con otra persona. Cada quien sigue viendo también su cartera personal.</p>' +
-    '<div class="field"><label for="walletName">Nombre de la cartera conjunta</label><input id="walletName" type="text" placeholder="Ej. Gastos con Ana"></div>' +
-    '<button class="btn" type="button" onclick="createWallet()">Crear cartera conjunta</button>' +
-    '<div class="field" style="margin-top:12px"><label for="inviteEmail">Invitar por correo (debe tener cuenta en ControlGastos)</label><input id="inviteEmail" type="email" placeholder="correo@ejemplo.com"></div>' +
-    '<button class="btn secondary" type="button" onclick="inviteToWallet()">Invitar a la cartera actual</button></div>';
+  var sharedCount = Object.keys(myWallets).length;
+  html += '<div class="card"><h3>Carteras conjuntas</h3>' +
+    '<p class="muted">Crea, renombra, elimina o sal de tus carteras compartidas (' + sharedCount + (sharedCount === 1 ? ' cartera compartida' : ' carteras compartidas') + ').</p>' +
+    '<button class="btn" type="button" onclick="showWalletsManager()">Gestionar carteras</button></div>';
 
   html += '<div class="card"><h3>Respaldo</h3>' +
     '<button class="btn" type="button" onclick="exportBackup()">Exportar respaldo (JSON)</button>' +
@@ -2609,13 +2786,13 @@ function showCategories() { moreView = 'categories'; editingCatNameId = null; en
 function showMoreMain() { moreView = 'main'; editingCatNameId = null; render(); }
 function setCatKindView(kind) { catKindView = kind; render(); }
 function toggleCatCollapse(id) { collapsedCats[id] = !collapsedCats[id]; render(); }
-function catPath(id) { return 'users/' + currentUser.uid + '/categories/' + id; }
-function jsStr(s) { return String(s == null ? '' : s).replace(/'/g, "\\'"); }
+function catPath(id) { return basePath() + '/categories/' + id; }
 function renderCategories() {
   ensureCategoriesSeeded();
   var list = sortedCategories(catKindView);
+  var curWName = currentWalletId === 'personal' ? 'Mi cartera' : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
   var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showMoreMain()">← Volver</button><h2>Categorías</h2></div>';
-  html += '<p class="small">Las categorías son tuyas: se usan en el formulario tanto en tu cartera como en una conjunta. La primera vez se llenan con las categorías de tus movimientos; después se gestionan aquí.</p>';
+  html += '<p class="small">Cartera activa: <b>' + esc(curWName) + '</b>. Las categorías y subcategorías son independientes para cada cartera.</p>';
   html += '<div class="subnav">' +
     '<button type="button" class="' + (catKindView === 'expense' ? 'active' : '') + '" onclick="setCatKindView(\'expense\')">Gastos</button>' +
     '<button type="button" class="' + (catKindView === 'income' ? 'active' : '') + '" onclick="setCatKindView(\'income\')">Ingresos</button>' +
@@ -2688,7 +2865,7 @@ function addCategory() {
 function editCatName(id) { editingCatNameId = id; render(); }
 function cancelCatNameEdit() { editingCatNameId = null; render(); }
 function saveCatName(id) {
-  var c = categories[id];
+  var c = curCategories()[id];
   if (!c) return;
   var oldName = c.name;
   var name = ($('catNameEdit').value || '').trim();
@@ -2698,31 +2875,32 @@ function saveCatName(id) {
   if (other && other._id !== id) { alert('Ya existe una categoría de ' + (c.kind === 'expense' ? 'gasto' : 'ingreso') + ' con ese nombre.'); return; }
   editingCatNameId = null;
   if (oldName === name) { render(); return; }
-  var base = 'users/' + currentUser.uid;
+  var bp = basePath();
   var updates = {};
   updates[catPath(id) + '/name'] = name;
-  /* v16: migrar movimientos, recurrentes y presupuesto de la categoría renombrada */
-  Object.entries(transactions).forEach(function (kv) {
+  /* v16/v17: migrar movimientos, recurrentes y presupuesto dentro de la cartera activa */
+  Object.entries(curTransactions()).forEach(function (kv) {
     var t = kv[1];
-    if (t && t.type === c.kind && t.category === oldName) updates[base + '/transactions/' + kv[0] + '/category'] = name;
+    if (t && t.type === c.kind && t.category === oldName) updates[bp + '/transactions/' + kv[0] + '/category'] = name;
   });
-  Object.entries(recurring).forEach(function (kv) {
+  Object.entries(curRecurring()).forEach(function (kv) {
     var r = kv[1];
-    if (r && r.kind === c.kind && r.category === oldName) updates[base + '/recurring/' + kv[0] + '/category'] = name;
+    if (r && r.kind === c.kind && r.category === oldName) updates[bp + '/recurring/' + kv[0] + '/category'] = name;
   });
   if (c.kind === 'expense') {
+    var curB = curBudgets();
     var oldKey = encodeBudgetKey(oldName);
     var newKey = encodeBudgetKey(name);
-    var oldBudget = budgets[oldKey] || budgets[oldName];
-    if (oldBudget && !budgets[newKey]) {
-      updates[base + '/budgets/' + newKey] = { limit: oldBudget.limit };
-      updates[base + '/budgets/' + (budgets[oldKey] ? oldKey : oldName)] = null;
+    var oldBudget = curB[oldKey] || curB[oldName];
+    if (oldBudget && !curB[newKey]) {
+      updates[bp + '/budgets/' + newKey] = { limit: oldBudget.limit };
+      updates[bp + '/budgets/' + (curB[oldKey] ? oldKey : oldName)] = null;
     }
   }
   dbUpdate(updates);
 }
 function deleteCategory(id) {
-  var c = categories[id];
+  var c = curCategories()[id];
   if (!c) return;
   var n = countCategoryTxs(c.name, c.kind);
   if (n > 0) { alert('No se puede eliminar "' + c.name + '" porque tiene ' + n + ' movimiento' + (n === 1 ? '' : 's') + '. Elimina primero sus movimientos.'); return; }
@@ -2730,7 +2908,7 @@ function deleteCategory(id) {
   dbRemove(catPath(id));
 }
 function moveCategory(id, dir) {
-  var c = categories[id];
+  var c = curCategories()[id];
   if (!c) return;
   var list = sortedCategories(c.kind);
   var idx = list.findIndex(function (x) { return x._id === id; });
@@ -2744,7 +2922,7 @@ function moveCategory(id, dir) {
   dbUpdate(updates);
 }
 function addSubcategory(id) {
-  var c = categories[id];
+  var c = curCategories()[id];
   if (!c) return;
   var input = $('subInput-' + id);
   var sub = (input && input.value || '').trim();
@@ -2755,7 +2933,7 @@ function addSubcategory(id) {
   dbUpdate(catPath(id), { subcategories: subs });
 }
 function removeSubcategory(id, sub) {
-  var c = categories[id];
+  var c = curCategories()[id];
   if (!c) return;
   var subs = (c.subcategories || []).filter(function (s) { return s !== sub; });
   dbUpdate(catPath(id), { subcategories: subs });
@@ -2794,9 +2972,9 @@ function exportBackup() {
     accounts: cleanForStore(curAccounts()),
     transactions: cleanForStore(curTransactions()),
     budgets: cleanForStore(curBudgets()),
+    categories: cleanForStore(curCategories()),
     recurring: cleanForStore(recMap)
   };
-  if (isPersonal) data.categories = cleanForStore(categories);
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -2820,8 +2998,8 @@ function importBackup(ev) {
       Object.entries(data.transactions || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/transactions/' + kv[0]] = rec; } });
       Object.entries(data.budgets || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { updates[bp + '/budgets/' + encodeBudgetKey(decodeBudgetKey(kv[0]))] = { limit: +kv[1].limit || 0 }; } });
       Object.entries(data.recurring || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/recurring/' + kv[0]] = rec; } });
-      if (currentWalletId === 'personal' && data.categories && typeof data.categories === 'object') {
-        Object.entries(data.categories).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates['users/' + currentUser.uid + '/categories/' + kv[0]] = rec; } });
+      if (data.categories && typeof data.categories === 'object') {
+        Object.entries(data.categories).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/categories/' + kv[0]] = rec; } });
       }
       dbUpdate(updates).then(function () { alert('Respaldo restaurado.'); });
     } catch (e) { alert('No se pudo leer el archivo: ' + e.message); }
@@ -2831,7 +3009,133 @@ function importBackup(ev) {
   reader.readAsText(file);
 }
 
-/* ---------- Carteras conjuntas ---------- */
+/* ---------- Carteras conjuntas (v17: gestión completa) ---------- */
+function showWalletsManager() { moreView = 'wallets'; render(); }
+function renderWalletsManager() {
+  var wids = Object.keys(myWallets);
+  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showMoreMain()">← Volver</button><h2>Carteras</h2></div>';
+  html += '<div class="card wallet-card"><div class="wallet-card-head"><b>💼 Mi cartera</b><span class="wallet-role owner">Personal</span></div>' +
+    '<p class="small">Tu cartera privada principal (' + Object.keys(accounts).length + ' cuentas · ' + Object.keys(transactions).length + ' movimientos). No se puede eliminar.</p></div>';
+  if (!wids.length) {
+    html += '<div class="card muted">Aún no tienes carteras conjuntas. Crea una abajo para compartir gastos con otra persona.</div>';
+  }
+  wids.forEach(function (wid) {
+    var w = walletData[wid] || { name: 'Cartera conjunta', accounts: {}, transactions: {}, members: {} };
+    var isOwner = !w.ownerUid || w.ownerUid === currentUser.uid;
+    var nAcc = Object.keys(w.accounts || {}).length;
+    var nTx = Object.keys(w.transactions || {}).length;
+    var nMem = Object.keys(w.members || {}).length;
+    var jw = escJsAttr(wid);
+    html += '<div class="card wallet-card"><div class="wallet-card-head"><b>👥 ' + esc(w.name || 'Cartera conjunta') + '</b>' +
+      '<span class="wallet-role' + (isOwner ? ' owner' : '') + '">' + (isOwner ? 'Propietario' : 'Miembro') + '</span></div>' +
+      '<p class="small">' + (currentWalletId === wid ? 'Activa ahora · ' : '') +
+      (nAcc || nTx ? (nAcc + ' cuentas · ' + nTx + ' movimientos · ') : '') +
+      nMem + (nMem === 1 ? ' invitado' : ' invitados') + '</p>' +
+      '<div class="manage-btns">' +
+      (currentWalletId !== wid ? '<button class="btn small ghost" type="button" onclick="selectWalletById(\'' + jw + '\')">Abrir</button>' : '') +
+      (isOwner ? '<button class="btn small ghost" type="button" onclick="renameWallet(\'' + jw + '\')">Renombrar</button>' : '') +
+      (isOwner ? '<button class="btn small ghost" type="button" onclick="inviteToSpecificWallet(\'' + jw + '\')">Invitar</button>' : '') +
+      (isOwner
+        ? '<button class="btn small danger" type="button" onclick="deleteWallet(\'' + jw + '\')">Eliminar</button>'
+        : '<button class="btn small danger" type="button" onclick="leaveWallet(\'' + jw + '\')">Salir</button>') +
+      '</div></div>';
+  });
+  html += '<div class="card"><h3>Crear cartera conjunta</h3>' +
+    '<p class="muted">Cada cartera tiene sus propias cuentas, movimientos, categorías y presupuestos.</p>' +
+    '<div class="field"><label for="walletName">Nombre de la cartera</label><input id="walletName" type="text" placeholder="Ej. Gastos con Ana"></div>' +
+    '<button class="btn" type="button" onclick="createWallet()">Crear cartera conjunta</button></div>';
+  $('moreContent').innerHTML = html;
+}
+function selectWalletById(wid) {
+  currentWalletId = wid;
+  $('walletSelect').value = wid;
+  accountsView = 'list'; detailAccId = null; openAccMenuId = null;
+  syncActiveWalletListener();
+  renderWalletSelect();
+  render();
+}
+function renameWallet(wid) {
+  var w = walletData[wid];
+  if (!w) return;
+  if (w.ownerUid && w.ownerUid !== currentUser.uid) { alert('Solo el propietario puede renombrar esta cartera.'); return; }
+  var input = prompt('Nuevo nombre para la cartera:', w.name || '');
+  if (input === null) return;
+  var name = input.trim();
+  if (!name) { alert('Escribe un nombre válido.'); return; }
+  dbUpdate('wallets/' + wid + '/name', name);
+}
+async function deleteWallet(wid) {
+  var w = walletData[wid] || {};
+  if (w.ownerUid && w.ownerUid !== currentUser.uid) { alert('Solo el propietario puede eliminar esta cartera.'); return; }
+  var nTx = Object.keys(w.transactions || {}).length;
+  var msg = '¿Eliminar la cartera "' + (w.name || 'Cartera conjunta') + '"?';
+  if (nTx > 0) msg += ' Se perderán sus ' + nTx + ' movimientos y sus cuentas.';
+  if (!confirm(msg)) return;
+  var updates = {};
+  updates['users/' + currentUser.uid + '/myWallets/' + wid] = null;
+  Object.keys(w.members || {}).forEach(function (mUid) {
+    updates['users/' + mUid + '/myWallets/' + wid] = null;
+  });
+  updates['wallets/' + wid] = null;
+  detachWalletListener(wid);
+  if (currentWalletId === wid) {
+    currentWalletId = 'personal';
+    $('walletSelect').value = 'personal';
+  }
+  await dbUpdate(updates);
+  delete walletData[wid];
+  idbDelete('collections', 'wallets/' + wid);
+  renderWalletSelect();
+  render();
+}
+async function leaveWallet(wid) {
+  var w = walletData[wid] || {};
+  if (!confirm('¿Salir de la cartera "' + (w.name || 'Cartera conjunta') + '"? Dejarás de ver sus movimientos.')) return;
+  var updates = {};
+  updates['wallets/' + wid + '/members/' + currentUser.uid] = null;
+  updates['users/' + currentUser.uid + '/myWallets/' + wid] = null;
+  detachWalletListener(wid);
+  if (currentWalletId === wid) {
+    currentWalletId = 'personal';
+    $('walletSelect').value = 'personal';
+  }
+  await dbUpdate(updates);
+  delete walletData[wid];
+  idbDelete('collections', 'wallets/' + wid);
+  renderWalletSelect();
+  render();
+}
+async function inviteToSpecificWallet(wid) {
+  var email = prompt('Correo de la persona a invitar (debe tener cuenta en ControlGastos):', '');
+  if (!email) return;
+  email = email.trim().toLowerCase();
+  if (!email) return;
+  var prev = currentWalletId;
+  currentWalletId = wid;
+  if (!$('inviteEmail')) {
+    /* Reutiliza la misma lógica de invitación sin depender del input oculto */
+    var w = walletData[wid];
+    if (w && w.ownerUid && w.ownerUid !== currentUser.uid) { currentWalletId = prev; alert('Solo el propietario de esta cartera conjunta puede invitar a otras personas.'); return; }
+    if (!navigator.onLine || !fbReady) { currentWalletId = prev; alert('Para invitar a alguien necesitas internet. Inténtalo cuando vuelvas a tener conexión.'); return; }
+    try {
+      var key = email.replace(/\./g, ',');
+      var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
+      if (!snap.exists()) { alert('No encontramos una cuenta de ControlGastos con ese correo. La persona debe entrar primero a la app con Google o correo.'); return; }
+      var inviteeUid = snap.val();
+      if (inviteeUid === currentUser.uid) { alert('Ese es tu propio correo.'); return; }
+      var updates = {};
+      updates['wallets/' + wid + '/members/' + inviteeUid] = true;
+      updates['users/' + inviteeUid + '/myWallets/' + wid] = true;
+      await dbUpdate(updates);
+      alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
+    } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
+    finally { currentWalletId = prev; }
+    return;
+  }
+  $('inviteEmail').value = email;
+  await inviteToWallet();
+  currentWalletId = prev;
+}
 function createWallet() {
   var name = ($('walletName').value || '').trim();
   if (!name) { alert('Escribe el nombre de la cartera conjunta.'); return; }
@@ -2840,8 +3144,10 @@ function createWallet() {
   updates['wallets/' + wid] = { name: name, ownerUid: currentUser.uid, members: {}, createdAt: Date.now() };
   updates['users/' + currentUser.uid + '/myWallets/' + wid] = true;
   dbUpdate(updates).then(function () {
-    currentWalletId = wid; render();
-    alert('Cartera "' + name + '" creada. Ahora invítale por correo desde esta misma pantalla.');
+    currentWalletId = wid;
+    syncActiveWalletListener();
+    render();
+    alert('Cartera "' + name + '" creada. Ahora puedes invitar personas desde aquí.');
   });
 }
 async function inviteToWallet() {
@@ -2977,6 +3283,8 @@ function openMgAccTypePicker() {
   });
 }
 function openForm(kind, editId, dateISO) {
+  /* v17: cerrar el bottom sheet del calendario si estaba abierto para no tapar el formulario */
+  hideDaySheet();
   formKind = kind || 'expense';
   formEditId = editId || null;
   formEditTransferId = null;
@@ -3028,7 +3336,7 @@ function fillFormForEdit(id) {
     $('fDate').value = dateOnly(out.date);
     $('fFrom').value = out.accountId || '';
     if (inn) $('fTo').value = inn.accountId || '';
-    $('fAmount').value = out.amount;
+    $('fAmount').value = formatCurrencyValue(out.amount);
     $('fNote').value = out.note || ''; $('fTag').value = out.tag || ''; $('fDescription').value = out.description || '';
     $('btnDeleteTx').classList.remove('hidden');
     return;
@@ -3037,7 +3345,7 @@ function fillFormForEdit(id) {
   $('fDate').value = dateOnly(t.date);
   formAccountId = t.accountId || null;
   $('fSubcategory').value = t.subcategory || '';
-  $('fAmount').value = t.amount;
+  $('fAmount').value = formatCurrencyValue(t.amount);
   $('fNote').value = t.note || ''; $('fTag').value = t.tag || ''; $('fDescription').value = t.description || '';
   if (t.photoDataUrl) { photoDataUrl = t.photoDataUrl; $('fPhotoPreview').src = t.photoDataUrl; $('fPhotoPreview').classList.remove('hidden'); }
   $('btnDeleteTx').classList.remove('hidden');
@@ -3052,6 +3360,9 @@ function setFormKind(kind) {
   $('fFromField').classList.toggle('hidden', !isTr);
   $('fToField').classList.toggle('hidden', !isTr);
   $('fFeeField').classList.toggle('hidden', !isTr);
+  $('fSubField').classList.toggle('hidden', isTr);
+  var tagField = $('fTagField');
+  if (tagField) tagField.classList.toggle('hidden', isTr || kind === 'income');
   refreshCategorySelect();
   refreshSubcategoryField(true);
   refreshTagField(true);
@@ -3282,12 +3593,12 @@ function onPhotoChange(ev) {
   reader.onload = function () {
     var img = new Image();
     img.onload = function () {
-      var scale = Math.min(1, 800 / Math.max(img.width, img.height));
+      var scale = Math.min(1, 600 / Math.max(img.width, img.height));
       var w = Math.round(img.width * scale), h = Math.round(img.height * scale);
       var canvas = document.createElement('canvas');
       canvas.width = w; canvas.height = h;
       canvas.getContext('2d').drawImage(img, 0, 0, w, h);
-      photoDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+      photoDataUrl = canvas.toDataURL('image/jpeg', 0.6);
       $('fPhotoPreview').src = photoDataUrl;
       $('fPhotoPreview').classList.remove('hidden');
     };
@@ -3323,10 +3634,10 @@ async function saveForm(keepOpen) {
   var common = {
     date: date,
     category: chosenCategory(),
-    subcategory: chosenSubcategory(),
+    subcategory: formKind === 'transfer' ? '' : chosenSubcategory(),
     note: ($('fNote').value || '').trim(),
     amount: Math.round(amount * 100) / 100,
-    tag: chosenTag(),
+    tag: (formKind === 'transfer' || formKind === 'income') ? '' : chosenTag(),
     description: ($('fDescription').value || '').trim(),
     createdAt: Date.now()
   };
@@ -3647,6 +3958,11 @@ function wireUp() {
   $('fToBtn').addEventListener('click', openToPicker);
   $('fRepeatBtn').addEventListener('click', openRepeatPicker);
   $('aeTypeBtn').addEventListener('click', openAeTypePicker);
+  $('fAmount').addEventListener('input', function () { formatCurrencyInput(this, false); });
+  $('fAmount').addEventListener('blur', function () { formatCurrencyInput(this, true); });
+  $('fFee').addEventListener('input', function () { formatCurrencyInput(this, false); });
+  $('fFee').addEventListener('blur', function () { formatCurrencyInput(this, true); });
+  $('syncPill').addEventListener('click', forceFullSync);
   $('fPhoto').addEventListener('change', onPhotoChange);
   $('btnSave').addEventListener('click', function () { saveForm(false); });
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
@@ -3682,7 +3998,24 @@ function wireUp() {
     scrollSaveTimer = setTimeout(function () { scrollSaveTimer = null; saveUIState(); }, 500);
   }, { passive: true });
   window.addEventListener('beforeunload', saveUIState);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) saveUIState(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      saveUIState();
+      /* v17: cerrar conexión RTDB tras 30s en segundo plano para ahorrar conexiones/tráfico */
+      if (fbReady && fbDb && db && fbDb.goOffline && !bgOfflineTimer) {
+        bgOfflineTimer = setTimeout(function () {
+          bgOfflineTimer = null;
+          if (document.hidden && fbDb && db && fbDb.goOffline) fbDb.goOffline(db);
+        }, 30000);
+      }
+    } else {
+      if (bgOfflineTimer) { clearTimeout(bgOfflineTimer); bgOfflineTimer = null; }
+      if (fbReady && fbDb && db && fbDb.goOnline && navigator.onLine) {
+        fbDb.goOnline(db);
+        flushOutbox();
+      }
+    }
+  });
 /* Aviso de actualización: cuando se publica una versión nueva, el SW nuevo
    se activa solo y la app muestra un aviso para recargar. Antes el caché
    viejo podía quedarse para siempre porque sw.js no cambiaba y el navegador

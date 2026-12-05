@@ -64,7 +64,7 @@ input, select, textarea { font-family: inherit; font-size: 15px; }
 }
 .topbar .userchip { font-size: 12px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 46%; }
 /* v14: píldora de estado de sincronización (junto al selector de cartera). */
-.syncpill { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: #2e7d32; color: #fff; white-space: nowrap; flex-shrink: 0; }
+.syncpill { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: none; background: #2e7d32; color: #fff; white-space: nowrap; flex-shrink: 0; }
 .syncpill.pending { background: #b26a00; }
 .syncpill.syncing { background: #1565c0; }
 
@@ -230,7 +230,7 @@ body.dark .accgrid button.sel { background: #4a2318; color: #fff; }
 
 /* Modal */
 .modal-back {
-  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 50;
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60;
   display: flex; align-items: flex-end; justify-content: center;
 }
 .modal {
@@ -424,7 +424,7 @@ pre.preview { white-space: pre-wrap; word-break: break-word; font-size: 13px; ba
 
 /* 5. Detalle de un día del Calendario como bottom sheet. */
 .sheet-back {
-  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 60;
+  position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 55;
   display: flex; align-items: flex-end; justify-content: center;
 }
 .sheet {
@@ -594,3 +594,64 @@ button.dayhead:active { opacity: .65; }
 .chart .cat-line-exp { fill: none; stroke: var(--expense); stroke-width: 2; }
 .chart .pt-exp { fill: var(--expense); }
 .chart .pt-last-exp { fill: var(--expense); }
+
+/* ===== Ronda v17: jerarquía visual de grupos de cuentas, capas de modales y carteras ===== */
+#pickerSheet { z-index: 75; }
+
+/* Contenedor unificado por grupo: une visualmente el encabezado con sus cuentas
+   hijas sin agregar texto ni tintados fuertes. */
+.accgroup {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin: 14px 0 18px;
+  overflow: hidden;
+}
+.accgroup .accgroup-head {
+  margin: 0;
+  border: none;
+  border-left: 4px solid var(--accent);
+  border-radius: 0;
+  background: rgba(128, 128, 128, .06);
+}
+body.dark .accgroup .accgroup-head {
+  background: rgba(255, 255, 255, .04);
+}
+.accgroup .accgroup-rows {
+  margin: 0;
+  border-bottom: none;
+  border-top: 1px solid var(--border);
+  padding: 10px 10px 10px 16px;
+  position: relative;
+  background: rgba(128, 128, 128, .025);
+}
+body.dark .accgroup .accgroup-rows {
+  background: rgba(0, 0, 0, .18);
+}
+.accgroup .accgroup-rows::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: .35;
+}
+.accgroup .accgroup-rows .accrow {
+  margin-bottom: 6px;
+  background: var(--card);
+}
+.accgroup .accgroup-rows .accrow:last-child {
+  margin-bottom: 0;
+}
+@media (min-width: 900px) {
+  .accgroup .accgroup-rows .accrow { margin-bottom: 0; }
+}
+
+/* Tarjetas de gestión de carteras */
+.wallet-card { display: flex; flex-direction: column; gap: 8px; }
+.wallet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.wallet-role { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
+.wallet-role.owner { border-color: var(--accent); color: var(--accent); }

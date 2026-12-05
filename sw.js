@@ -3,7 +3,7 @@
    en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
    detecta la actualización y los dispositivos que ya abrieron la app se
    quedan para siempre con la versión vieja en caché (eso pasó con v2). */
-var CACHE_NAME = 'controlgastos-v16';
+var CACHE_NAME = 'controlgastos-v17';
 var ASSETS = [
   './',
   './index.html',
@@ -25,15 +25,6 @@ var FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/13.4.0/';
 self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(CACHE_NAME).then(function (cache) {
-      /* v11: pedir cada archivo a la red (cache:'reload') en vez de
-         cache.addAll. Al publicar v9 y v10 con minutos de diferencia, el
-         CDN de GitHub Pages / el caché HTTP aún servían copias viejas de
-         app.js y styles.css, y el SW nuevo instaló una mezcla: index.html
-         nuevo con app.js y styles.css viejos. El teléfono se quedó con el
-         picker en una columna (regla vieja) y el botón de Etiqueta sin
-         listener (el JS viejo no lo conoce). Con 'reload' la instalación
-         siempre guarda los archivos actuales; si alguna descarga falla,
-         la instalación falla como antes y sigue el SW viejo. */
       return Promise.all(ASSETS.map(function (u) {
         return fetch(u, { cache: 'reload' }).then(function (resp) {
           if (!resp || !resp.ok) throw new Error('No se pudo cachear ' + u);

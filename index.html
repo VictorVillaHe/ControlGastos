@@ -35,7 +35,7 @@
     <div class="row">
       <input type="hidden" id="walletSelect" value="personal">
       <button type="button" id="walletSelectBtn" class="selectbtn walletbtn" aria-label="Cartera"><span class="selectbtn-label">Mi cartera</span><span class="chev">▾</span></button>
-      <span id="syncPill" class="syncpill" title="Estado de sincronización">Sincronizado</span>
+      <button type="button" id="syncPill" class="syncpill" title="Toca para sincronizar todo con Firebase">Sincronizado</button>
       <span id="userChip" class="userchip"></span>
     </div>
   </header>
@@ -128,17 +128,17 @@
     </div>
     <div class="field">
       <label for="fAmount">Importe</label>
-      <input id="fAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+      <input id="fAmount" type="text" inputmode="decimal" autocomplete="off" placeholder="$ 0.00">
     </div>
     <div class="field hidden" id="fFeeField">
       <label for="fFee">Comisión (opcional, se registra como gasto en la cuenta origen)</label>
-      <input id="fFee" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00">
+      <input id="fFee" type="text" inputmode="decimal" autocomplete="off" placeholder="$ 0.00">
     </div>
     <div class="field">
       <label for="fNote">Nota</label>
       <input id="fNote" type="text" placeholder="Opcional">
     </div>
-    <div class="field">
+    <div class="field" id="fTagField">
       <label for="fTagBtn">Etiqueta</label>
       <input type="hidden" id="fTag">
       <button type="button" id="fTagBtn" class="selectbtn"><span class="selectbtn-label">Sin etiqueta</span><span class="chev">▾</span></button>
