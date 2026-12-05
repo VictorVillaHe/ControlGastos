@@ -331,7 +331,16 @@ function resetPassword() {
     $('loginMsg').textContent = 'Te envié un correo a ' + em + ' para crear tu contraseña. Revisa tu bandeja (y el spam).';
   }).catch(function (e) { $('loginMsg').textContent = 'No se pudo enviar el correo: ' + (e.message || e.code || e); });
 }
+var BACK_ICON_SVG = '<svg class="back-ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>';
+function getSavedSessionFlag() {
+  try { return localStorage.getItem('cg_has_session'); } catch (e) { return null; }
+}
+function setSavedSessionFlag(on) {
+  try { localStorage.setItem('cg_has_session', on ? '1' : '0'); } catch (e) { /* noop */ }
+}
 function logout() {
+  setSavedSessionFlag(false);
+  metaPut('lastUid', '');
   if (auth && fbAuth) fbAuth.signOut(auth).catch(function () { /* noop */ });
 }
 
@@ -355,16 +364,24 @@ async function initFirebase() {
     var authDone = false;
     b.onAuthStateChanged(auth, function (u) {
       authDone = true;
-      if (!u) { currentUser = null; setLoggedIn(false); return; }
+      if (!u) {
+        setSavedSessionFlag(false);
+        currentUser = null;
+        setLoggedIn(false);
+        return;
+      }
+      setSavedSessionFlag(true);
+      var alreadyBooted = !!(currentUser && currentUser.uid === u.uid && localLoaded);
       currentUser = u;
       $('userChip').textContent = u.email || '';
       metaPut('lastUid', u.uid);
       metaPut('lastEmail', u.email || '');
-      /* v14: primero lo local (pinta de inmediato, con o sin internet) y
-         después Firebase. Sin internet no hay ensureUser ni listeners: al
-         volver la conexión, onReconnect los pone. */
-      loadLocalState().then(function () {
+      /* v18: si el arranque instantáneo ya pintó los datos locales de este mismo
+         usuario, evitamos recargar IndexedDB y solo conectamos Firebase en segundo plano. */
+      var readyP = alreadyBooted ? Promise.resolve() : loadLocalState().then(function () {
         setLoggedIn(true);
+      });
+      readyP.then(function () {
         if (!recurringDone) { recurringDone = true; generateRecurring(); }
         if (!navigator.onLine) return;
         return ensureUser().then(function () {
@@ -1320,6 +1337,7 @@ function resetSectionHome(tab) {
   else if (tab === 'more') { moreView = 'main'; }
 }
 function showTab(tab) {
+  setTimeout(syncBackSentinel, 0);
   if (tab === currentTab) resetSectionHome(tab);
   else { currentTab = tab; if (calDay) closeDayDetail(); }
   syncTabVisibility();
@@ -1561,16 +1579,18 @@ function calendarHTML(list) {
    (actualizan currentMonth y el calendario de detrás). Se cierra con ✕,
    con "Cerrar" o tocando el fondo oscurecido. */
 function openDayDetail(iso) {
+  setTimeout(syncBackSentinel, 0);
   calDay = iso;
   renderTrans(); /* marca el día como 'selected' en el calendario y rellena el sheet */
   $('daySheet').classList.remove('hidden');
 }
 function closeDayDetail() {
+  setTimeout(syncBackSentinel, 0);
   calDay = null;
   hideDaySheet();
   if (currentTab === 'trans') renderTrans(); /* quita la marca 'selected' */
 }
-function hideDaySheet() { $('daySheet').classList.add('hidden'); }
+function hideDaySheet() { $('daySheet').classList.add('hidden'); setTimeout(syncBackSentinel, 0); }
 function shiftDayDetail(n) {
   if (!calDay) return;
   calDay = addDaysISO(calDay, n);
@@ -1907,16 +1927,17 @@ function repeatedExpensesHTML(list) {
    fila. Si el grupo ya no existe en el periodo (p. ej. se borró un
    movimiento desde otra vista), se avisa y se puede volver. */
 function openRepDetail(key) {
+  setTimeout(syncBackSentinel, 0);
   repDetail = { key: decodeURIComponent(key) };
   renderStats();
 }
-function closeRepDetail() { repDetail = null; renderStats(); }
+function closeRepDetail() { repDetail = null; renderStats(); syncBackSentinel(); }
 function repDetailHTML() {
   var r = statsRange();
   var list = txsInRange(r.from, r.to);
   var g = null;
   repeatedGroups(list).forEach(function (x) { if (x.key === repDetail.key) g = x; });
-  var head = '<button class="backbtn" type="button" onclick="closeRepDetail()">← Volver</button>';
+  var head = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="closeRepDetail()">' + BACK_ICON_SVG + '</button><h2>Gasto repetido</h2></div>';
   if (!g) return head + '<div class="card"><h3>Gasto repetido</h3><p class="muted">Este grupo ya no tiene movimientos repetidos en este periodo.</p></div>';
   var html = head + '<div class="card"><h3>' + esc(g.label) + '</h3>' +
     '<p class="small">' + g.count + (g.count === 1 ? ' vez' : ' veces') + ' en ' + esc(r.label) + '</p>' +
@@ -2135,13 +2156,14 @@ function comparisonHTML(cur, prev, prevLabel) {
    3. Promedio mensual de los últimos 6 meses (incluyendo el mes mostrado)
       y si ese mes va arriba o abajo del promedio (importe y %). */
 function openCatDetail(name, kind) {
+  setTimeout(syncBackSentinel, 0);
   var month;
   if (statsMode === 'month') month = currentMonth;
   else month = monthOf(statsRange().from);
   catDetail = { name: name, kind: (kind === 'income' ? 'income' : 'expense'), month: month };
   renderStats();
 }
-function closeCatDetail() { catDetail = null; renderStats(); }
+function closeCatDetail() { catDetail = null; renderStats(); syncBackSentinel(); }
 function shiftCatDetailMonth(n) {
   if (!catDetail) return;
   catDetail.month = shiftMonth(catDetail.month, n);
@@ -2167,7 +2189,7 @@ function catDetailHTML() {
   var total = txs.reduce(function (a, t) { return a + (+t.amount || 0); }, 0);
   var cls = d.kind === 'income' ? 'pos' : 'neg';
   var kindLabel = d.kind === 'income' ? 'Ingreso' : 'Gasto';
-  var html = '<button class="backbtn" type="button" onclick="closeCatDetail()">← Volver</button>' +
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="closeCatDetail()">' + BACK_ICON_SVG + '</button><h2>' + esc(d.name) + '</h2></div>' +
     '<div class="card"><h3>' + esc(d.name) + ' <span class="muted">· ' + kindLabel + '</span></h3>' +
     '<div class="monthnav"><button type="button" aria-label="Mes anterior" onclick="shiftCatDetailMonth(-1)">&#8249;</button>' +
     '<span class="label">' + esc(monthLabel(ym)) + '</span>' +
@@ -2423,8 +2445,8 @@ function renderAccountsList() {
   });
   $('accountsContent').innerHTML = html;
 }
-function showManageAccounts() { accountsView = 'manage'; openAccMenuId = null; renderAccounts(); }
-function showAccountsList() { accountsView = 'list'; detailAccId = null; openAccMenuId = null; renderAccounts(); }
+function showManageAccounts() { accountsView = 'manage'; openAccMenuId = null; renderAccounts(); syncBackSentinel(); }
+function showAccountsList() { accountsView = 'list'; detailAccId = null; openAccMenuId = null; renderAccounts(); syncBackSentinel(); }
 function toggleAccMenu(id) {
   openAccMenuId = openAccMenuId === id ? null : id;
   renderAccounts();
@@ -2458,7 +2480,7 @@ function renderManageAccounts() {
   var bals = balances();
   var accs = Object.entries(curAccounts()).map(function (kv) { var a = kv[1]; a._id = kv[0]; return a; })
     .sort(function (x, y) { return (x.type || '').localeCompare(y.type || '') || (x.name || '').localeCompare(y.name || ''); });
-  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showAccountsList()">← Volver</button><h2>Gestionar cuentas</h2></div>';
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showAccountsList()">' + BACK_ICON_SVG + '</button><h2>Gestionar cuentas</h2></div>';
   if (!accs.length) html += '<div class="card muted">Aún no tienes cuentas.</div>';
   accs.forEach(function (a) {
     html += '<div class="accrow manage-row"><div class="accinfo"><b>' + esc(a.name) + ' ' +
@@ -2482,6 +2504,7 @@ function renderManageAccounts() {
 
 /* ----- Detalle / extracto por cuenta (punto 5) ----- */
 function openAccountDetail(id) {
+  setTimeout(syncBackSentinel, 0);
   if (!curAccounts()[id]) return;
   accountsView = 'detail'; detailAccId = id; detailTab = 'daily';
   detailMonth = currentMonth; detailYear = String(new Date().getFullYear());
@@ -2515,7 +2538,7 @@ function renderAccountDetail() {
   var bals = balances();
   var all = accountTxList(detailAccId);
   var runMap = runningBalances(all);
-  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showAccountsList()">← Volver</button>' +
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showAccountsList()">' + BACK_ICON_SVG + '</button>' +
     '<h2>' + esc(a.name) + '</h2>' +
     '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + escJsAttr(detailAccId) + '\')">✎</button></div>';
   html += '<p class="small">' + esc(accountTypeLabel(a.type)) + (accDescription(a) ? ' · ' + esc(accDescription(a)) : '') + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</p>';
@@ -2616,6 +2639,7 @@ function goDetailYear(y) { detailYear = y; detailTab = 'monthly'; renderAccounts
 
 /* ----- Editar cuenta (punto 6) ----- */
 function openEditAccount(id) {
+  setTimeout(syncBackSentinel, 0);
   var a = curAccounts()[id];
   if (!a) return;
   editingAccId = id;
@@ -2631,7 +2655,7 @@ function openEditAccount(id) {
   $('accEditMsg').textContent = '';
   $('accEditModal').classList.remove('hidden');
 }
-function closeAccEdit() { $('accEditModal').classList.add('hidden'); editingAccId = null; }
+function closeAccEdit() { $('accEditModal').classList.add('hidden'); editingAccId = null; syncBackSentinel(); }
 async function saveAccountEdit() {
   if (!editingAccId) return;
   var id = editingAccId;
@@ -2782,8 +2806,8 @@ function renderMore() {
   if (bf) bf.addEventListener('change', importBackup);
 }
 /* ---------- Gestión de categorías (ronda dic 2026, punto 1) ---------- */
-function showCategories() { moreView = 'categories'; editingCatNameId = null; ensureCategoriesSeeded(); render(); }
-function showMoreMain() { moreView = 'main'; editingCatNameId = null; render(); }
+function showCategories() { moreView = 'categories'; editingCatNameId = null; ensureCategoriesSeeded(); render(); syncBackSentinel(); }
+function showMoreMain() { moreView = 'main'; editingCatNameId = null; render(); syncBackSentinel(); }
 function setCatKindView(kind) { catKindView = kind; render(); }
 function toggleCatCollapse(id) { collapsedCats[id] = !collapsedCats[id]; render(); }
 function catPath(id) { return basePath() + '/categories/' + id; }
@@ -2791,7 +2815,7 @@ function renderCategories() {
   ensureCategoriesSeeded();
   var list = sortedCategories(catKindView);
   var curWName = currentWalletId === 'personal' ? 'Mi cartera' : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
-  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showMoreMain()">← Volver</button><h2>Categorías</h2></div>';
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showMoreMain()">' + BACK_ICON_SVG + '</button><h2>Categorías</h2></div>';
   html += '<p class="small">Cartera activa: <b>' + esc(curWName) + '</b>. Las categorías y subcategorías son independientes para cada cartera.</p>';
   html += '<div class="subnav">' +
     '<button type="button" class="' + (catKindView === 'expense' ? 'active' : '') + '" onclick="setCatKindView(\'expense\')">Gastos</button>' +
@@ -3010,10 +3034,10 @@ function importBackup(ev) {
 }
 
 /* ---------- Carteras conjuntas (v17: gestión completa) ---------- */
-function showWalletsManager() { moreView = 'wallets'; render(); }
+function showWalletsManager() { moreView = 'wallets'; render(); syncBackSentinel(); }
 function renderWalletsManager() {
   var wids = Object.keys(myWallets);
-  var html = '<div class="acchead"><button class="backbtn" type="button" onclick="showMoreMain()">← Volver</button><h2>Carteras</h2></div>';
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showMoreMain()">' + BACK_ICON_SVG + '</button><h2>Carteras</h2></div>';
   html += '<div class="card wallet-card"><div class="wallet-card-head"><b>💼 Mi cartera</b><span class="wallet-role owner">Personal</span></div>' +
     '<p class="small">Tu cartera privada principal (' + Object.keys(accounts).length + ' cuentas · ' + Object.keys(transactions).length + ' movimientos). No se puede eliminar.</p></div>';
   if (!wids.length) {
@@ -3206,6 +3230,7 @@ function categoriesFor(kind) {
 var pickerCfg = null;      /* {title, options, selected, searchable, onPick} */
 var pickerFiltered = [];   /* opciones visibles tras el filtro de búsqueda */
 function openPicker(cfg) {
+  setTimeout(syncBackSentinel, 0);
   pickerCfg = cfg;
   $('pickerTitle').textContent = cfg.title || 'Elige una opción';
   $('pickerSearch').classList.toggle('hidden', !cfg.searchable);
@@ -3213,7 +3238,7 @@ function openPicker(cfg) {
   renderPickerList('');
   $('pickerSheet').classList.remove('hidden');
 }
-function closePicker() { $('pickerSheet').classList.add('hidden'); pickerCfg = null; pickerFiltered = []; }
+function closePicker() { $('pickerSheet').classList.add('hidden'); pickerCfg = null; pickerFiltered = []; syncBackSentinel(); }
 function renderPickerList(q) {
   if (!pickerCfg) return;
   var query = normText(q || '');
@@ -3283,6 +3308,7 @@ function openMgAccTypePicker() {
   });
 }
 function openForm(kind, editId, dateISO) {
+  setTimeout(syncBackSentinel, 0);
   /* v17: cerrar el bottom sheet del calendario si estaba abierto para no tapar el formulario */
   hideDaySheet();
   formKind = kind || 'expense';
@@ -3323,7 +3349,7 @@ function openFormWithDate(dateISO, accountId) {
     refreshTransferSelects();
   }
 }
-function closeForm() { $('formModal').classList.add('hidden'); formEditId = null; formEditTransferId = null; }
+function closeForm() { $('formModal').classList.add('hidden'); formEditId = null; formEditTransferId = null; syncBackSentinel(); }
 function fillFormForEdit(id) {
   var t = curTransactions()[id];
   if (!t) return;
@@ -3785,6 +3811,7 @@ function loadXLSX() {
   });
 }
 function openImport() {
+  setTimeout(syncBackSentinel, 0);
   if (!dataLoaded.accounts || !dataLoaded.transactions) {
     $('importModal').classList.remove('hidden');
     $('importMsg').textContent = 'Cargando tus datos, espera un momento e inténtalo de nuevo.';
@@ -3797,7 +3824,7 @@ function openImport() {
   $('btnConfirmImport').classList.add('hidden');
   $('importModal').classList.remove('hidden');
 }
-function closeImport() { $('importModal').classList.add('hidden'); }
+function closeImport() { $('importModal').classList.add('hidden'); syncBackSentinel(); }
 async function onImportFile(ev) {
   var file = ev.target.files && ev.target.files[0];
   if (!file) return;
@@ -4054,6 +4081,79 @@ function showUpdateBanner() {
 }
 /* v15: restaurar la pestaña y la vista guardadas ANTES del primer pintado
    (setLoggedIn → syncTabVisibility/render las aplican al entrar). */
+/* ---------- v18: soporte para botón Atrás de Android (popstate) ---------- */
+var ignoreNextPop = false;
+function isVisibleEl(id) {
+  var el = $(id);
+  return !!(el && !el.classList.contains('hidden'));
+}
+function hasBackTarget() {
+  if (isVisibleEl('pickerSheet')) return true;
+  if (isVisibleEl('daySheet')) return true;
+  if (isVisibleEl('formModal')) return true;
+  if (isVisibleEl('accEditModal')) return true;
+  if (isVisibleEl('importModal')) return true;
+  if (openAccMenuId) return true;
+  if (currentTab === 'stats' && (repDetail || catDetail)) return true;
+  if (currentTab === 'accounts' && accountsView !== 'list') return true;
+  if (currentTab === 'more' && moreView !== 'main') return true;
+  if (currentTab !== 'accounts') return true;
+  return false;
+}
+function goBackOneLevel() {
+  if (isVisibleEl('pickerSheet')) { closePicker(); return true; }
+  if (isVisibleEl('daySheet')) { closeDayDetail(); return true; }
+  if (isVisibleEl('formModal')) { closeForm(); return true; }
+  if (isVisibleEl('accEditModal')) { closeAccEdit(); return true; }
+  if (isVisibleEl('importModal')) { closeImport(); return true; }
+  if (openAccMenuId) { closeAccMenu(); return true; }
+  if (currentTab === 'stats' && repDetail) { closeRepDetail(); return true; }
+  if (currentTab === 'stats' && catDetail) { closeCatDetail(); return true; }
+  if (currentTab === 'accounts' && accountsView !== 'list') { showAccountsList(); return true; }
+  if (currentTab === 'more' && moreView !== 'main') { showMoreMain(); return true; }
+  if (currentTab !== 'accounts') { showTab('accounts'); return true; }
+  return false;
+}
+function syncBackSentinel() {
+  if (inPopState || typeof window === 'undefined' || !window.history || !window.history.pushState) return;
+  var need = hasBackTarget();
+  var onSentinel = !!(window.history.state && window.history.state.cgSentinel);
+  if (need && !onSentinel) {
+    try { window.history.pushState({ cgSentinel: true }, ''); } catch (e) { /* noop */ }
+  } else if (!need && onSentinel) {
+    ignoreNextPop = true;
+    try { window.history.back(); } catch (e) { ignoreNextPop = false; }
+  }
+}
+var inPopState = false;
+function initBackNavigation() {
+  if (typeof window === 'undefined' || !window.addEventListener) return;
+  window.addEventListener('popstate', function () {
+    if (ignoreNextPop) { ignoreNextPop = false; return; }
+    if (hasBackTarget()) {
+      inPopState = true;
+      try { goBackOneLevel(); } finally { inPopState = false; }
+      if (hasBackTarget() && !(window.history.state && window.history.state.cgSentinel)) {
+        try { window.history.pushState({ cgSentinel: true }, ''); } catch (e) { /* noop */ }
+      }
+    }
+  });
+}
+
 restoreUIState();
 wireUp();
+initBackNavigation();
+/* v18: arranque instantáneo desde IndexedDB si ya hubo sesión, sin parpadeo del login */
+if (getSavedSessionFlag() === '0') {
+  setLoggedIn(false);
+} else {
+  enterOfflineMode().then(function (ok) {
+    if (ok) {
+      setSavedSessionFlag(true);
+      syncBackSentinel();
+    } else if (!currentUser) {
+      setLoggedIn(false);
+    }
+  });
+}
 initFirebase();

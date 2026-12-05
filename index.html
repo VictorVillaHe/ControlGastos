@@ -12,7 +12,7 @@
 </head>
 <body>
 <!-- ============ LOGIN (bloquea la app) ============ -->
-<div id="loginScreen" class="loginwrap">
+<div id="loginScreen" class="loginwrap hidden">
   <h1>ControlGastos</h1>
   <p class="muted">Tus gastos, en orden, en cualquier dispositivo.</p>
   <div id="configWarn" class="configwarn hidden">Falta configurar Firebase: pega tu configuración en firebase-config.js</div>
@@ -87,7 +87,7 @@
 <div id="formModal" class="modal-back hidden">
   <div class="modal">
     <div class="modal-head">
-      <button id="btnCloseForm" class="backbtn" type="button" aria-label="Volver">← Volver</button>
+      <button id="btnCloseForm" class="backbtn" type="button" aria-label="Volver"><svg class="back-ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>
       <h2 id="formTitle">Nuevo movimiento</h2>
     </div>
     <div class="formtabs">
@@ -172,7 +172,7 @@
 <div id="accEditModal" class="modal-back hidden">
   <div class="modal">
     <div class="modal-head">
-      <button id="btnCloseAccEdit" class="backbtn" type="button" aria-label="Volver">← Volver</button>
+      <button id="btnCloseAccEdit" class="backbtn" type="button" aria-label="Volver"><svg class="back-ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>
       <h2 id="accEditTitle">Editar cuenta</h2>
     </div>
     <div class="field">
