@@ -51,12 +51,20 @@
         <button type="button" data-view="daily">Diario</button>
         <button type="button" data-view="calendar">Calendario</button>
         <button type="button" data-view="monthly">Mensual</button>
-        <button type="button" data-view="total">Total</button>
         <button type="button" data-view="note">Nota</button>
       </div>
       <input id="transSearch" class="searchbar" type="search" placeholder="Buscar por descripción, categoría, cuenta o nota...">
       <div id="transFilters"></div>
       <div id="transContent"></div>
+    </section>
+
+    <section id="tabBudgets" class="hidden">
+      <div class="monthnav">
+        <button id="budgetMonthPrev" type="button" aria-label="Mes anterior">&#8249;</button>
+        <span id="budgetMonthLabel" class="label"></span>
+        <button id="budgetMonthNext" type="button" aria-label="Mes siguiente">&#8250;</button>
+      </div>
+      <div id="budgetsContent"></div>
     </section>
 
     <section id="tabStats" class="hidden">
@@ -78,6 +86,7 @@
   <nav class="bottomnav">
     <button type="button" data-tab="accounts" class="active"><span class="ic">&#9783;</span>Cuentas</button>
     <button type="button" data-tab="trans"><span class="ic">&#9776;</span>Trans.</button>
+    <button type="button" data-tab="budgets"><span class="ic">&#9678;</span>Presup.</button>
     <button type="button" data-tab="stats"><span class="ic">&#9679;</span>Estad.</button>
     <button type="button" data-tab="more"><span class="ic">&#8226;&#8226;&#8226;</span>Más</button>
   </nav>

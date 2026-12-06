@@ -193,8 +193,8 @@ function restoreUIState() {
   if (!s || typeof s !== 'object') return;
   function isYM(v) { return typeof v === 'string' && /^\d{4}-\d{2}$/.test(v); }
   function isISODate(v) { return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v); }
-  if (['accounts', 'trans', 'stats', 'more'].indexOf(s.tab) >= 0) currentTab = s.tab;
-  if (['daily', 'calendar', 'monthly', 'total', 'note'].indexOf(s.transView) >= 0) transView = s.transView;
+  if (['accounts', 'trans', 'budgets', 'stats', 'more'].indexOf(s.tab) >= 0) currentTab = s.tab;
+  if (['daily', 'calendar', 'monthly', 'note'].indexOf(s.transView) >= 0) transView = s.transView;
   if (isYM(s.month)) currentMonth = s.month;
   if (typeof s.transFilterAccount === 'string') transFilterAccount = s.transFilterAccount;
   if (typeof s.transFilterCategory === 'string') transFilterCategory = s.transFilterCategory;
@@ -1371,7 +1371,7 @@ function setLoggedIn(on) {
    Es el cuerpo de showTab sin resetSectionHome: no resetea la vista de
    ninguna sección, solo pone el DOM en sincronía con el estado JS. */
 function syncTabVisibility() {
-  ['trans', 'stats', 'accounts', 'more'].forEach(function (t) {
+  ['trans', 'budgets', 'stats', 'accounts', 'more'].forEach(function (t) {
     $('tab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== currentTab);
   });
   document.querySelectorAll('.bottomnav button').forEach(function (b) {
@@ -1429,7 +1429,9 @@ function render() {
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-view') === transView);
   });
+  if ($('budgetMonthLabel')) $('budgetMonthLabel').textContent = monthLabel(currentMonth);
   if (currentTab === 'trans') renderTrans();
+  else if (currentTab === 'budgets') renderBudgets();
   else if (currentTab === 'stats') renderStats();
   else if (currentTab === 'accounts') renderAccounts();
   else if (currentTab === 'more') renderMore();
@@ -1788,7 +1790,7 @@ function editWalletSplit() {
   var n = parseFloat(inp);
   if (isNaN(n) || n <= 0 || n >= 100) { alert('Escribe un porcentaje entre 1 y 99.'); return; }
   try { localStorage.setItem('cg_split_' + currentWalletId, String(Math.round(n))); } catch (e) { /* noop */ }
-  renderTrans();
+  render();
 }
 function startSettlementTransfer(amount, noteText) {
   openForm('transfer');
@@ -1872,6 +1874,11 @@ function openAddBudgetPicker() {
     searchable: opts.length > 6,
     onPick: function (catName) { setTimeout(function () { editBudget(catName); }, 60); }
   });
+}
+function renderBudgets() {
+  var el = $('budgetsContent');
+  if (!el) return;
+  el.innerHTML = totalHTML(monthTxs());
 }
 function totalHTML(list) {
   var spent = {};
@@ -4503,6 +4510,8 @@ function wireUp() {
   $('btnReset').addEventListener('click', resetPassword);
   $('walletSelectBtn').addEventListener('click', openWalletPicker);
   $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
+  if ($('budgetMonthPrev')) $('budgetMonthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
+  if ($('budgetMonthNext')) $('budgetMonthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.addEventListener('click', function () { transView = b.getAttribute('data-view'); render(); });
