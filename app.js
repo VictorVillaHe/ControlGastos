@@ -117,6 +117,8 @@ var currentWalletId = 'personal';
 var currentTab = 'accounts'; /* Ronda dic 2026 (4): la app abre en Cuentas */
 var transView = 'daily';
 var currentMonth = monthOf(todayISO());
+var budgetMode = 'month';
+var budgetYear = String(new Date().getFullYear());
 var searchQuery = '';
 var transSearchQuery = '';
 var calDay = null; /* ISO del día tocado en el Calendario (detalle del día) */
@@ -983,7 +985,8 @@ function normText(s) {
 }
 function balances() {
   var out = {};
-  Object.keys(curAccounts()).forEach(function (id) { out[id] = 0; });
+  var accs = curAccounts();
+  Object.keys(accs).forEach(function (id) { out[id] = +(accs[id] && accs[id].initialBalance) || 0; });
   Object.values(curTransactions()).forEach(function (tx) {
     if (tx.accountId && out[tx.accountId] !== undefined) out[tx.accountId] += signed(tx);
   });
@@ -1429,7 +1432,7 @@ function render() {
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.classList.toggle('active', b.getAttribute('data-view') === transView);
   });
-  if ($('budgetMonthLabel')) $('budgetMonthLabel').textContent = monthLabel(currentMonth);
+  if ($('budgetMonthLabel')) $('budgetMonthLabel').textContent = budgetMode === 'year' ? String(budgetYear) : monthLabel(currentMonth);
   if (currentTab === 'trans') renderTrans();
   else if (currentTab === 'budgets') renderBudgets();
   else if (currentTab === 'stats') renderStats();
@@ -1875,10 +1878,102 @@ function openAddBudgetPicker() {
     onPick: function (catName) { setTimeout(function () { editBudget(catName); }, 60); }
   });
 }
+function yearTxsFor(yr) {
+  return Object.entries(curTransactions())
+    .map(function (kv) { var t = kv[1]; t._id = kv[0]; return t; })
+    .filter(function (t) { return String(t.date || '').slice(0, 4) === String(yr); });
+}
+function annualBudgetHTML(yr) {
+  var list = yearTxsFor(yr);
+  var spent = {};
+  var totalSpentAll = 0;
+  list.forEach(function (t) {
+    if (t.type !== 'expense') return;
+    if ((t.category || '') === 'Modificar saldo') return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
+    var cat = t.category || 'General';
+    var amt = +t.amount || 0;
+    spent[cat] = (spent[cat] || 0) + amt;
+    totalSpentAll += amt;
+  });
+  var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets()).map(decodeBudgetKey)));
+  cats.delete('Modificar saldo');
+  var totalAnnualBudget = 0, totalBudgetedSpent = 0;
+  cats.forEach(function (cat) {
+    var mLim = getBudgetLimit(cat);
+    if (mLim > 0) {
+      totalAnnualBudget += mLim * 12;
+      totalBudgetedSpent += (spent[cat] || 0);
+    }
+  });
+  var html = '';
+  var nowIso = todayISO();
+  if (String(yr) === nowIso.slice(0, 4)) {
+    var curM = Math.max(1, Math.min(12, +nowIso.slice(5, 7) || 1));
+    var monthlyAvg = totalSpentAll / curM;
+    var projectedYr = monthlyAvg * 12;
+    var refMsg = totalAnnualBudget > 0
+      ? (projectedYr <= totalAnnualBudget
+          ? 'A este ritmo cerrarías el año <b>' + fmt(totalAnnualBudget - projectedYr) + '</b> debajo de tu presupuesto anual.'
+          : '<span class="over-text">A este ritmo rebasarías tu presupuesto anual por ' + fmt(projectedYr - totalAnnualBudget) + '.</span>')
+      : 'Promedio calculado sobre ' + curM + (curM === 1 ? ' mes' : ' meses') + ' transcurridos de ' + yr + '.';
+    html += '<div class="card"><h3>Proyección anual ' + esc(yr) + '</h3>' +
+      '<div class="proj-grid">' +
+      '<div class="proj-box"><span>Gastado YTD</span><b class="neg">' + fmt(totalSpentAll) + '</b></div>' +
+      '<div class="proj-box"><span>Promedio / mes</span><b>' + fmt(monthlyAvg) + '</b></div>' +
+      '<div class="proj-box"><span>Proyección año</span><b class="' + (totalAnnualBudget > 0 && projectedYr > totalAnnualBudget ? 'neg' : '') + '">' + fmt(projectedYr) + '</b></div>' +
+      '</div><p class="small" style="margin-top:8px">' + refMsg + '</p></div>';
+  }
+  html += '<div class="card"><div class="budget-head-row"><h3>Presupuesto anual ' + esc(yr) + '</h3>' +
+    '<button class="btn small secondary" type="button" onclick="openAddBudgetPicker()">+ Presupuesto</button></div>' +
+    '<p class="small">Suma de los 12 límites mensuales (límite mensual × 12) frente al gasto acumulado del año.</p>';
+  if (totalAnnualBudget > 0) {
+    var gPct = Math.round(totalBudgetedSpent / totalAnnualBudget * 100);
+    var gOver = totalBudgetedSpent > totalAnnualBudget;
+    var gWarn = !gOver && gPct >= 80;
+    html += '<div class="budget-summary"><div class="bhead"><b>Resumen anual global</b><span>' + fmt(totalBudgetedSpent) + ' / ' + fmt(totalAnnualBudget) + '</span></div>' +
+      '<div class="bar' + budgetBarClass(totalAnnualBudget, totalBudgetedSpent) + '"><div style="width:' + Math.min(100, gPct) + '%"></div></div>' +
+      '<div class="small">' + gPct + '% usado' +
+      (gOver ? ' · <span class="over-text">Exceso ' + fmt(totalBudgetedSpent - totalAnnualBudget) + '</span>' :
+        (gWarn ? ' · <span class="warn-text">Cerca del límite · Quedan ' + fmt(totalAnnualBudget - totalBudgetedSpent) + '</span>' :
+          ' · Disponible ' + fmt(totalAnnualBudget - totalBudgetedSpent))) +
+      '</div></div>';
+  }
+  if (!cats.size) html += '<p class="muted">Aún no hay presupuestos ni gastos en ' + esc(yr) + '. Toca "+ Presupuesto" para fijar límites.</p>';
+  var sortedCats = Array.from(cats).sort(function (a, b) {
+    var la = getBudgetLimit(a) > 0 ? 1 : 0, lb = getBudgetLimit(b) > 0 ? 1 : 0;
+    if (la !== lb) return lb - la;
+    return (spent[b] || 0) - (spent[a] || 0);
+  });
+  sortedCats.forEach(function (cat) {
+    var mLim = getBudgetLimit(cat);
+    var yLim = mLim * 12;
+    var used = spent[cat] || 0;
+    var pct = yLim > 0 ? Math.round(used / yLim * 100) : 0;
+    var over = yLim > 0 && used > yLim;
+    var warn = yLim > 0 && !over && pct >= 80;
+    html += '<div class="budget"><div class="bhead"><span>' + esc(cat) + '</span><span>' + fmt(used) + (yLim > 0 ? ' / ' + fmt(yLim) : '') + '</span></div>' +
+      '<div class="bar' + budgetBarClass(yLim, used) + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
+      (yLim > 0
+        ? '<div class="small">' + pct + '% usado (' + fmt(mLim) + '/mes × 12)' +
+          (over ? ' · <span class="over-text">Exceso ' + fmt(used - yLim) + '</span>' :
+            (warn ? ' · <span class="warn-text">Cerca del límite</span>' : '')) + '</div>'
+        : '<div class="small">Sin límite</div>') +
+      '<button class="linkbtn" type="button" onclick="editBudget(\'' + escJsAttr(cat) + '\')">' + (mLim > 0 ? 'Cambiar límite mensual' : 'Poner límite') + '</button></div>';
+  });
+  return html + '</div>';
+}
 function renderBudgets() {
   var el = $('budgetsContent');
   if (!el) return;
-  el.innerHTML = totalHTML(monthTxs());
+  document.querySelectorAll('#budgetSubnav button').forEach(function (b) {
+    b.classList.toggle('active', b.getAttribute('data-bmode') === budgetMode);
+  });
+  if ($('budgetMonthLabel')) {
+    $('budgetMonthLabel').textContent = budgetMode === 'year' ? String(budgetYear) : monthLabel(currentMonth);
+  }
+  el.innerHTML = budgetMode === 'year' ? annualBudgetHTML(budgetYear) : totalHTML(monthTxs());
 }
 function totalHTML(list) {
   var spent = {};
@@ -2804,8 +2899,8 @@ function accountTxList(id) {
     .filter(function (t) { return t.accountId === id; })
     .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)) || (a.createdAt || 0) - (b.createdAt || 0); });
 }
-function runningBalances(list) {
-  var bal = 0, map = {};
+function runningBalances(list, startBal) {
+  var bal = +startBal || 0, map = {};
   list.forEach(function (t) { bal += signed(t); map[t._id] = bal; });
   return map;
 }
@@ -2824,7 +2919,7 @@ function renderAccountDetail() {
   if (!a) { showAccountsList(); return; }
   var bals = balances();
   var all = accountTxList(detailAccId);
-  var runMap = runningBalances(all);
+  var runMap = runningBalances(all, a.initialBalance);
   var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showAccountsList()">' + BACK_ICON_SVG + '</button>' +
     '<h2>' + esc(a.name) + '</h2>' +
     '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + escJsAttr(detailAccId) + '\')">✎</button></div>';
@@ -3298,7 +3393,11 @@ function openArchiveYearPicker() {
   });
 }
 async function archiveClosedYear(yr) {
-  if (!confirm('¿Archivar todos los movimientos de ' + yr + '?\\n\\nSe moverán a transactions_archive/' + yr + ' y los saldos iniciales de tus cuentas se ajustarán automáticamente para que tus saldos actuales no cambien ni un centavo.')) return;
+  if (!fbReady || !fbDb || !db || !navigator.onLine) {
+    alert('Necesitas conexión a internet para archivar un año en Firebase de forma segura.');
+    return;
+  }
+  if (!confirm('¿Archivar todos los movimientos de ' + yr + '?\n\nDejarán de aparecer en las vistas activas (para ahorrar tráfico de Firebase), pero se guardan en Firebase y tus saldos actuales no cambian ni un centavo. Puedes restaurar ese año cuando quieras en "Restaurar año".')) return;
   var bp = basePath();
   var txs = curTransactions();
   var accs = curAccounts();
@@ -3325,17 +3424,28 @@ async function archiveClosedYear(yr) {
     updates[bp + '/accounts/' + aid + '/initialBalance'] = Math.round((curInit + delta) * 100) / 100;
   });
   try {
-    if (fbReady && fbDb && db && navigator.onLine) {
-      await fbDb.set(fbDb.ref(db, bp + '/transactions_archive/' + yr), {
-        archivedAt: Date.now(),
-        accountDeltas: accDelta,
-        transactions: archiveMap
-      });
-    }
+    var archRef = fbDb.ref(db, bp + '/transactions_archive/' + yr);
+    var prevSnap = await fbDb.get(archRef);
+    var prev = prevSnap.val() || {};
+    var mergedTxs = { ...(prev.transactions || {}), ...archiveMap };
+    var mergedDeltas = { ...(prev.accountDeltas || {}) };
+    Object.entries(accDelta).forEach(function (kv) {
+      mergedDeltas[kv[0]] = Math.round(((+mergedDeltas[kv[0]] || 0) + kv[1]) * 100) / 100;
+    });
+    await fbDb.set(archRef, {
+      archivedAt: Date.now(),
+      accountDeltas: mergedDeltas,
+      transactions: mergedTxs
+    });
     await dbUpdate(updates);
-    showToast('Año ' + yr + ' archivado (' + count + ' movimientos)', 'ok');
+    showToast('Año ' + yr + ' archivado (' + count + ' movimientos). Saldos intactos.', 'ok');
   } catch (e) {
-    alert('No se pudo archivar ' + yr + ': ' + (e.message || e));
+    var msg = (e && (e.message || e.code)) || String(e);
+    if (/permission/i.test(msg)) {
+      alert('Firebase rechazó el archivo por permisos. Publica el archivo database.rules.json actualizado en Firebase Console → Realtime Database → Reglas.');
+    } else {
+      alert('No se pudo archivar ' + yr + ': ' + msg);
+    }
   }
 }
 async function openRestoreArchivePicker() {
@@ -4510,8 +4620,23 @@ function wireUp() {
   $('btnReset').addEventListener('click', resetPassword);
   $('walletSelectBtn').addEventListener('click', openWalletPicker);
   $('monthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
-  if ($('budgetMonthPrev')) $('budgetMonthPrev').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, -1); render(); });
-  if ($('budgetMonthNext')) $('budgetMonthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
+  if ($('budgetMonthPrev')) $('budgetMonthPrev').addEventListener('click', function () {
+    if (budgetMode === 'year') budgetYear = String((+budgetYear || new Date().getFullYear()) - 1);
+    else currentMonth = shiftMonth(currentMonth, -1);
+    render();
+  });
+  if ($('budgetMonthNext')) $('budgetMonthNext').addEventListener('click', function () {
+    if (budgetMode === 'year') budgetYear = String((+budgetYear || new Date().getFullYear()) + 1);
+    else currentMonth = shiftMonth(currentMonth, 1);
+    render();
+  });
+  if ($('budgetSubnav')) $('budgetSubnav').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-bmode]');
+    if (!b) return;
+    budgetMode = b.getAttribute('data-bmode') === 'year' ? 'year' : 'month';
+    if (budgetMode === 'year') budgetYear = currentMonth.slice(0, 4);
+    render();
+  });
   $('monthNext').addEventListener('click', function () { currentMonth = shiftMonth(currentMonth, 1); render(); });
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
     b.addEventListener('click', function () { transView = b.getAttribute('data-view'); render(); });
@@ -4548,7 +4673,7 @@ function wireUp() {
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
   $('btnCancelForm').addEventListener('click', closeForm);
   $('btnCloseForm').addEventListener('click', closeForm);
-  $('transSearch').addEventListener('input', function (e) { transSearchQuery = e.target.value; renderTrans(); });
+  if ($('transSearch')) $('transSearch').addEventListener('input', function (e) { transSearchQuery = e.target.value; renderTrans(); });
   $('btnCloseAccEdit').addEventListener('click', closeAccEdit);
   $('btnSaveAccEdit').addEventListener('click', saveAccountEdit);
   $('btnDeleteAccEdit').addEventListener('click', function () {
