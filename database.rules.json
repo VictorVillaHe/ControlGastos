@@ -5,7 +5,14 @@
         ".read": "auth.uid === $uid",
         ".write": "auth.uid === $uid",
         "transactions": {
-          ".indexOn": ["updatedAt"]
+          ".indexOn": [
+            "updatedAt"
+          ]
+        },
+        "deleted": {
+          ".indexOn": [
+            ".value"
+          ]
         },
         "myWallets": {
           "$wid": {
@@ -33,7 +40,24 @@
           ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
         },
         "transactions": {
-          ".indexOn": ["updatedAt"],
+          ".indexOn": [
+            "updatedAt"
+          ],
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "deleted": {
+          ".indexOn": [
+            ".value"
+          ],
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "receipts": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "favorites": {
+          ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
+        },
+        "transactions_archive": {
           ".write": "auth != null && (data.parent().child('ownerUid').val() === auth.uid || data.parent().child('members').child(auth.uid).val() === true)"
         },
         "budgets": {

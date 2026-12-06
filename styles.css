@@ -677,3 +677,35 @@ body.dark .accgroup .accgroup-rows {
 .wallet-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .wallet-role { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); color: var(--muted); }
 .wallet-role.owner { border-color: var(--accent); color: var(--accent); }
+
+/* ===== v19: favoritos, semáforo presupuestos, proyección, liquidación, conciliación y toast ===== */
+.fav-head-btn { margin-left: 0; margin-right: -6px; color: #f59e0b; }
+.bar.ok > div { background: #30d158; }
+.bar.warn > div { background: #f59e0b; }
+.warn-text { color: #f59e0b; font-weight: 700; }
+.budget-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.budget-head-row h3 { margin: 0; }
+.budget-summary { background: rgba(255,255,255,.04); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 8px 0 14px; }
+[data-theme="light"] .budget-summary { background: rgba(0,0,0,.03); }
+.proj-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.proj-box { background: rgba(255,255,255,.04); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+[data-theme="light"] .proj-box { background: rgba(0,0,0,.03); }
+.proj-box span { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.proj-box b { font-size: 14px; }
+.settle-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.settle-row:last-of-type { border-bottom: none; }
+.settle-result { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(48,209,88,.12); border: 1px solid rgba(48,209,88,.35); font-size: 13px; }
+.reconcile-tag { display: inline-block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.reconcile-tag.fresh { color: #30d158; }
+.reconcile-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; margin: 8px 0; border-radius: 10px; background: var(--card); border: 1px solid var(--border); font-size: 13px; }
+.toast-banner {
+  position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%);
+  z-index: 95; max-width: calc(100vw - 28px); min-width: 240px;
+  padding: 11px 16px; border-radius: 12px;
+  background: #232326; color: #fff; border: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 8px 24px rgba(0,0,0,.45); font-size: 13px; font-weight: 500;
+  text-align: center; pointer-events: none;
+}
+.toast-banner.warn { border-color: #f59e0b; background: #2d2412; color: #fde68a; }
+.toast-banner.over { border-color: var(--expense); background: #2f1417; color: #fecaca; }
+.toast-banner.ok { border-color: #30d158; background: #13281a; color: #bbf7d0; }

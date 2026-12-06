@@ -101,16 +101,18 @@ var fbAuth = null, fbDb = null, auth = null, db = null, fbReady = false;
 var currentUser = null, listenersOn = false, recurringDone = false;
 var dataLoaded = { accounts: false, transactions: false, categories: false, recurring: false }; /* instantáneas iniciales recibidas */
 var profile = { name: '', email: '', currency: 'MXN' };
-var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {};
+var accounts = {}, transactions = {}, budgets = {}, recurring = {}, myWallets = {}, favorites = {};
 var categories = {}; /* users/{uid}/categories — gestionadas por el usuario */
 var categoriesSeededWallets = {}; /* walletId -> true (siembra una vez por cartera) */
-var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions, budgets, categories, recurring} */
+var walletData = {}; /* walletId -> {name, ownerUid, members, accounts, transactions, budgets, categories, recurring, favorites} */
 var walletListeners = {}; /* walletId -> función unsubscribe */
 var activeWalletListenerId = null;
 var txDeltaUnsub = null;
+var deletedDeltaUnsub = null;
+var receiptCache = {}; /* path -> dataUrl (caché en memoria bajo demanda) */
 var bgOfflineTimer = null;
 var lastFullSyncAt = 0;
-var FULL_SYNC_TTL_MS = 24 * 60 * 60 * 1000; /* v17: sync completo automático cada 24h; en el día usa sync delta */
+var FULL_SYNC_TTL_MS = 15 * 24 * 60 * 60 * 1000; /* v19: sync completo cada 15 días; altas/ediciones/borrados van por delta */
 var currentWalletId = 'personal';
 var currentTab = 'accounts'; /* Ronda dic 2026 (4): la app abre en Cuentas */
 var transView = 'daily';
@@ -504,8 +506,8 @@ function cleanForStore(obj) {
     if (!map) return;
     Object.values(map).forEach(function (r) { if (r && typeof r === 'object') delete r._id; });
   };
-  if (c.accounts || c.transactions || c.budgets || c.recurring || c.categories) {
-    strip(c.accounts); strip(c.transactions); strip(c.budgets); strip(c.recurring); strip(c.categories);
+  if (c.accounts || c.transactions || c.budgets || c.recurring || c.categories || c.favorites) {
+    strip(c.accounts); strip(c.transactions); strip(c.budgets); strip(c.recurring); strip(c.categories); strip(c.favorites);
   } else {
     strip(c);
   }
@@ -520,6 +522,7 @@ function stateForColl(collKey) {
   if (collKey === base + 'budgets') return budgets;
   if (collKey === base + 'categories') return categories;
   if (collKey === base + 'recurring') return recurring;
+  if (collKey === base + 'favorites') return favorites;
   if (collKey === base + 'myWallets') return myWallets;
   if (collKey.indexOf('wallets/') === 0) return walletData[collKey.slice(8)];
   return undefined;
@@ -533,6 +536,7 @@ function setStateForColl(collKey, obj) {
   else if (collKey === base + 'budgets') budgets = obj || {};
   else if (collKey === base + 'categories') categories = obj || {};
   else if (collKey === base + 'recurring') recurring = obj || {};
+  else if (collKey === base + 'favorites') favorites = obj || {};
   else if (collKey === base + 'myWallets') myWallets = obj || {};
   else if (collKey.indexOf('wallets/') === 0) walletData[collKey.slice(8)] = obj || { name: '', accounts: {}, transactions: {} };
 }
@@ -564,7 +568,7 @@ async function loadLocalState() {
     lastFullSyncAt = (await metaGet('lastFullSyncAt')) || 0;
     outboxCount = (await idbAllKeys('outbox')).length + memOutbox.length;
     Object.keys(myWallets).forEach(function (wid) {
-      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
+      if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {}, favorites: {} };
     });
     /* Carteras guardadas de otra sesión que ya no son mías: fuera. */
     Object.keys(walletData).forEach(function (wid) {
@@ -883,7 +887,8 @@ function mergeWallet(wid, remote) {
     transactions: mergeCollection('wallets/' + wid + '/transactions', local.transactions, remote.transactions),
     budgets: mergeCollection('wallets/' + wid + '/budgets', local.budgets, remote.budgets),
     categories: mergeCollection('wallets/' + wid + '/categories', local.categories, remote.categories),
-    recurring: mergeCollection('wallets/' + wid + '/recurring', local.recurring, remote.recurring)
+    recurring: mergeCollection('wallets/' + wid + '/recurring', local.recurring, remote.recurring),
+    favorites: mergeCollection('wallets/' + wid + '/favorites', local.favorites, remote.favorites)
   };
   if (remote.createdAt) merged.createdAt = remote.createdAt;
   else if (local.createdAt) merged.createdAt = local.createdAt;
@@ -947,6 +952,7 @@ function curTransactions() {
 function curBudgets() { return currentWalletId === 'personal' ? budgets : ((walletData[currentWalletId] || {}).budgets || {}); }
 function curCategories() { return currentWalletId === 'personal' ? categories : ((walletData[currentWalletId] || {}).categories || {}); }
 function curRecurring() { return currentWalletId === 'personal' ? recurring : ((walletData[currentWalletId] || {}).recurring || {}); }
+function curFavorites() { return currentWalletId === 'personal' ? favorites : ((walletData[currentWalletId] || {}).favorites || {}); }
 function accountName(id) {
   var a = curAccounts()[id];
   return a ? a.name : 'Sin cuenta';
@@ -1040,18 +1046,97 @@ async function syncPersonalTransactionsFull(base) {
     console.warn('Error en sincronización completa de movimientos:', e);
   }
 }
+var toastTimer = null;
+function showToast(msg, level) {
+  var el = $('toastBanner');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'toast-banner' + (level ? ' ' + level : '');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { el.classList.add('hidden'); toastTimer = null; }, 4200);
+}
+function attachPersonalDeletedDelta(base) {
+  if (typeof deletedDeltaUnsub === 'function') { try { deletedDeltaUnsub(); } catch (e) { /* noop */ } deletedDeltaUnsub = null; }
+  if (!fbDb || !db || !fbDb.query || !fbDb.orderByValue || !fbDb.startAt || !fbDb.onChildAdded) return;
+  var since = Math.max(0, (lastSyncAt || lastFullSyncAt || Date.now()) - 60000);
+  var q = fbDb.query(fbDb.ref(db, base + '/deleted'), fbDb.orderByValue(), fbDb.startAt(since));
+  var applyDel = function (snap) {
+    var txId = snap.key;
+    var delAt = +snap.val() || Date.now();
+    if (!txId || !transactions[txId]) return;
+    if (recordUpdatedAt(transactions[txId]) > delAt) return;
+    delete transactions[txId];
+    delete receiptCache[base + '/receipts/' + txId];
+    tombstones[base + '/transactions|' + txId] = delAt;
+    metaPut('tombstones', tombstones);
+    persistColl(base + '/transactions');
+    render();
+  };
+  var u1 = fbDb.onChildAdded(q, applyDel);
+  var u2 = fbDb.onChildChanged ? fbDb.onChildChanged(q, applyDel) : null;
+  deletedDeltaUnsub = function () {
+    if (typeof u1 === 'function') u1();
+    if (typeof u2 === 'function') u2();
+  };
+}
+async function syncStaticCatalogs(base) {
+  if (!fbDb || !db || !navigator.onLine) return;
+  try {
+    var snaps = await Promise.all([
+      fbDb.get(fbDb.ref(db, base + '/profile')),
+      fbDb.get(fbDb.ref(db, base + '/budgets')),
+      fbDb.get(fbDb.ref(db, base + '/categories')),
+      fbDb.get(fbDb.ref(db, base + '/recurring')),
+      fbDb.get(fbDb.ref(db, base + '/favorites'))
+    ]);
+    var dProf = snaps[0].val();
+    if (dProf) { profile = mergeProfile(dProf); persistColl(base + '/profile'); }
+    budgets = mergeCollection(base + '/budgets', budgets, snaps[1].val() || {});
+    persistColl(base + '/budgets');
+    categories = mergeCollection(base + '/categories', categories, snaps[2].val() || {});
+    dataLoaded.categories = true;
+    ensureCategoriesSeeded();
+    persistColl(base + '/categories');
+    recurring = mergeCollection(base + '/recurring', recurring, snaps[3].val() || {});
+    dataLoaded.recurring = true;
+    persistColl(base + '/recurring');
+    favorites = mergeCollection(base + '/favorites', favorites, snaps[4].val() || {});
+    persistColl(base + '/favorites');
+    if (dataLoaded.transactions) generateRecurring('personal');
+    render();
+  } catch (e) {
+    console.warn('Error al sincronizar catálogos:', e);
+  }
+}
+async function loadReceiptPhoto(txId) {
+  var key = basePath() + '/receipts/' + txId;
+  if (receiptCache[key]) return receiptCache[key];
+  if (!fbReady || !fbDb || !db || !navigator.onLine) return null;
+  try {
+    var snap = await fbDb.get(fbDb.ref(db, key));
+    var val = snap.val();
+    var url = typeof val === 'string' ? val : (val && val.dataUrl) || null;
+    if (url) receiptCache[key] = url;
+    return url;
+  } catch (e) { return null; }
+}
 async function forceFullSync() {
   if (!currentUser || !fbReady || !navigator.onLine) { updateSyncUI(); return; }
   syncing = true; updateSyncUI();
   try {
     await flushOutbox();
     var base = 'users/' + currentUser.uid;
-    await syncPersonalTransactionsFull(base);
+    await Promise.all([
+      syncStaticCatalogs(base),
+      syncPersonalTransactionsFull(base)
+    ]);
     attachPersonalTxDelta(base);
+    attachPersonalDeletedDelta(base);
     if (currentWalletId !== 'personal') {
       detachWalletListener(currentWalletId);
       attachWalletListener(currentWalletId);
     }
+    showToast('Todo sincronizado con Firebase', 'ok');
   } finally {
     syncing = false; updateSyncUI();
   }
@@ -1094,27 +1179,21 @@ function attachListeners() {
   if (listenersOn || !currentUser) return;
   listenersOn = true;
   var base = 'users/' + currentUser.uid;
-  fbDb.onValue(fbDb.ref(db, base + '/profile'), function (s) {
-    var d = s.val(); if (d) { profile = mergeProfile(d); persistColl(base + '/profile'); }
-    render();
-  });
+  /* v19: lectura única (get) para catálogos que casi no cambian (profile, budgets, categories, recurring, favorites) */
+  syncStaticCatalogs(base);
   fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = mergeCollection(base + '/accounts', accounts, s.val() || {}); dataLoaded.accounts = true; persistColl(base + '/accounts'); render(); });
-  /* v17: si hay caché local fresca (<24h), usar solo consulta delta por updatedAt */
+  /* v19: caché local fresca (<15 días) usa solo delta de altas/ediciones + delta de borrados */
   var hasFreshCache = Object.keys(transactions).length > 0 && lastFullSyncAt > 0 && (Date.now() - lastFullSyncAt) < FULL_SYNC_TTL_MS;
   if (hasFreshCache) {
     dataLoaded.transactions = true;
     attachPersonalTxDelta(base);
+    attachPersonalDeletedDelta(base);
   } else {
-    syncPersonalTransactionsFull(base).then(function () { attachPersonalTxDelta(base); });
+    syncPersonalTransactionsFull(base).then(function () {
+      attachPersonalTxDelta(base);
+      attachPersonalDeletedDelta(base);
+    });
   }
-  fbDb.onValue(fbDb.ref(db, base + '/budgets'), function (s) { budgets = mergeCollection(base + '/budgets', budgets, s.val() || {}); persistColl(base + '/budgets'); render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/categories'), function (s) { categories = mergeCollection(base + '/categories', categories, s.val() || {}); dataLoaded.categories = true; ensureCategoriesSeeded(); persistColl(base + '/categories'); render(); });
-  fbDb.onValue(fbDb.ref(db, base + '/recurring'), function (s) {
-    recurring = mergeCollection(base + '/recurring', recurring, s.val() || {});
-    dataLoaded.recurring = true;
-    persistColl(base + '/recurring');
-    if (dataLoaded.transactions) generateRecurring('personal');
-  });
   fbDb.onValue(fbDb.ref(db, base + '/myWallets'), function (s) {
     myWallets = mergeCollection(base + '/myWallets', myWallets, s.val() || {});
     persistColl(base + '/myWallets');
@@ -1648,34 +1727,205 @@ function monthlyHTML(list) {
   });
   return html + '</div>';
 }
+function budgetBarClass(lim, used) {
+  if (!(lim > 0)) return '';
+  var pct = used / lim * 100;
+  if (pct >= 100) return ' over';
+  if (pct >= 80) return ' warn';
+  return ' ok';
+}
+function monthProjectionHTML(list, totalBudget) {
+  var nowIso = todayISO();
+  if (currentMonth !== nowIso.slice(0, 7)) return '';
+  var parts = currentMonth.split('-');
+  var yr = +parts[0], mo = +parts[1];
+  var daysInMonth = new Date(yr, mo, 0).getDate();
+  var dayNow = Math.max(1, Math.min(daysInMonth, +nowIso.slice(8, 10) || 1));
+  var spentTotal = 0, incTotal = 0;
+  list.forEach(function (t) {
+    if ((t.category || '') === 'Modificar saldo') return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
+    if (t.type === 'expense') spentTotal += (+t.amount || 0);
+    else if (t.type === 'income') incTotal += (+t.amount || 0);
+  });
+  var dailyAvg = spentTotal / dayNow;
+  var projected = dailyAvg * daysInMonth;
+  var daysLeft = Math.max(0, daysInMonth - dayNow);
+  var refLabel = '';
+  if (totalBudget > 0) {
+    var diffB = totalBudget - projected;
+    refLabel = diffB >= 0
+      ? 'A este ritmo cerrarías <b>' + fmt(diffB) + '</b> debajo de tu presupuesto total.'
+      : '<span class="over-text">A este ritmo rebasarías tu presupuesto por ' + fmt(-diffB) + '.</span>';
+  } else if (incTotal > 0) {
+    var diffI = incTotal - projected;
+    refLabel = diffI >= 0
+      ? 'A este ritmo te quedarían <b>' + fmt(diffI) + '</b> libres respecto a tus ingresos del mes.'
+      : '<span class="over-text">A este ritmo gastarías ' + fmt(-diffI) + ' más que tus ingresos del mes.</span>';
+  } else {
+    refLabel = 'Basado en ' + dayNow + ' de ' + daysInMonth + ' días (' + daysLeft + ' días restantes).';
+  }
+  return '<div class="card"><h3>Proyección de fin de mes</h3>' +
+    '<div class="proj-grid">' +
+    '<div class="proj-box"><span>Gastado (día ' + dayNow + ')</span><b class="neg">' + fmt(spentTotal) + '</b></div>' +
+    '<div class="proj-box"><span>Ritmo diario</span><b>' + fmt(dailyAvg) + '/d</b></div>' +
+    '<div class="proj-box"><span>Proyección cierre</span><b class="' + (totalBudget > 0 && projected > totalBudget ? 'neg' : '') + '">' + fmt(projected) + '</b></div>' +
+    '</div><p class="small" style="margin-top:8px">' + refLabel + '</p></div>';
+}
+function getWalletSplitPct(wid) {
+  try {
+    var raw = localStorage.getItem('cg_split_' + wid);
+    var v = raw ? parseFloat(raw) : 50;
+    return (!isNaN(v) && v > 0 && v < 100) ? v : 50;
+  } catch (e) { return 50; }
+}
+function editWalletSplit() {
+  if (currentWalletId === 'personal') return;
+  var cur = getWalletSplitPct(currentWalletId);
+  var inp = prompt('¿Qué porcentaje de los gastos te corresponde pagar en esta cartera? (ej. 50 para 50/50, 60 para 60/40)', String(cur));
+  if (inp === null || inp === '') return;
+  var n = parseFloat(inp);
+  if (isNaN(n) || n <= 0 || n >= 100) { alert('Escribe un porcentaje entre 1 y 99.'); return; }
+  try { localStorage.setItem('cg_split_' + currentWalletId, String(Math.round(n))); } catch (e) { /* noop */ }
+  renderTrans();
+}
+function startSettlementTransfer(amount, noteText) {
+  openForm('transfer');
+  $('fAmount').value = formatCurrencyValue(amount);
+  $('fNote').value = noteText || 'Liquidación mensual';
+}
+function walletSettlementHTML(list) {
+  if (currentWalletId === 'personal') return '';
+  var w = walletData[currentWalletId] || {};
+  var myUid = currentUser ? currentUser.uid : '';
+  var paidBy = {};
+  var labelBy = {};
+  if (myUid) { paidBy[myUid] = 0; labelBy[myUid] = 'Tú'; }
+  Object.keys(w.members || {}).forEach(function (uid) {
+    if (paidBy[uid] === undefined) paidBy[uid] = 0;
+    if (!labelBy[uid]) labelBy[uid] = uid === myUid ? 'Tú' : ('Miembro ' + uid.slice(0, 5));
+  });
+  var totalShared = 0, unattributed = 0;
+  list.forEach(function (t) {
+    if (t.type !== 'expense') return;
+    if ((t.category || '') === 'Modificar saldo') return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
+    var amt = +t.amount || 0;
+    if (t.createdBy) {
+      paidBy[t.createdBy] = (paidBy[t.createdBy] || 0) + amt;
+      if (t.createdBy !== myUid && t.createdByEmail) labelBy[t.createdBy] = t.createdByEmail.split('@')[0];
+      totalShared += amt;
+    } else {
+      unattributed += amt;
+    }
+  });
+  var uids = Object.keys(paidBy);
+  var html = '<div class="card"><div class="budget-head-row"><h3>Liquidación del mes</h3>' +
+    '<button class="linkbtn" type="button" onclick="editWalletSplit()">Reparto: ' + (uids.length === 2 ? (getWalletSplitPct(currentWalletId) + '/' + (100 - getWalletSplitPct(currentWalletId))) : 'Partes iguales') + '</button></div>';
+  if (totalShared <= 0) {
+    html += '<p class="muted">Los gastos nuevos que registren en esta cartera se asignarán automáticamente a quien los pagó para calcular la liquidación.</p>';
+    if (unattributed > 0) html += '<p class="small">Hay ' + fmt(unattributed) + ' en gastos anteriores sin pagador registrado.</p>';
+    return html + '</div>';
+  }
+  uids.forEach(function (uid) {
+    html += '<div class="settle-row"><span>' + esc(labelBy[uid] || uid) + '</span><b>' + fmt(paidBy[uid] || 0) + '</b></div>';
+  });
+  if (uids.length === 2 && myUid && paidBy[myUid] !== undefined) {
+    var otherUid = uids.find(function (u) { return u !== myUid; });
+    var myPct = getWalletSplitPct(currentWalletId) / 100;
+    var myShare = totalShared * myPct;
+    var diff = (paidBy[myUid] || 0) - myShare;
+    var otherName = labelBy[otherUid] || 'la otra persona';
+    if (Math.abs(diff) < 0.01) {
+      html += '<div class="settle-result">Están <b>tablas</b> este mes (' + fmt(totalShared) + ' total).</div>';
+    } else if (diff > 0) {
+      html += '<div class="settle-result"><b>' + esc(otherName) + '</b> te debe <b>' + fmt(diff) + '</b> para quedar tablas. ' +
+        '<button class="linkbtn" type="button" onclick="startSettlementTransfer(' + (Math.round(diff * 100) / 100) + ', \'Liquidación ' + escJsAttr(currentMonth) + '\')">Registrar pago</button></div>';
+    } else {
+      html += '<div class="settle-result">Le debes <b>' + fmt(-diff) + '</b> a <b>' + esc(otherName) + '</b> para quedar tablas. ' +
+        '<button class="linkbtn" type="button" onclick="startSettlementTransfer(' + (Math.round(-diff * 100) / 100) + ', \'Liquidación ' + escJsAttr(currentMonth) + '\')">Registrar pago</button></div>';
+    }
+  } else if (uids.length > 2) {
+    var each = totalShared / uids.length;
+    html += '<p class="small" style="margin-top:8px">Total atribuido: <b>' + fmt(totalShared) + '</b> (' + fmt(each) + ' por persona).</p>';
+  }
+  if (unattributed > 0) html += '<p class="small" style="margin-top:6px">Nota: ' + fmt(unattributed) + ' en gastos previos no tienen pagador asignado.</p>';
+  return html + '</div>';
+}
+function openAddBudgetPicker() {
+  ensureCategoriesSeeded();
+  var cats = sortedCategories('expense').map(function (c) { return c.name; });
+  Object.keys(curBudgets()).map(decodeBudgetKey).forEach(function (n) {
+    if (n && n !== 'Modificar saldo' && cats.indexOf(n) < 0) cats.push(n);
+  });
+  var opts = cats.map(function (name) {
+    var lim = getBudgetLimit(name);
+    return { value: name, label: name + (lim > 0 ? ' (actual: ' + fmt(lim) + ')' : '') };
+  });
+  if (!opts.length) { alert('Primero crea al menos una categoría de gasto en Más → Categorías.'); return; }
+  openPicker({
+    title: 'Configurar presupuesto',
+    options: opts,
+    selected: '',
+    searchable: opts.length > 6,
+    onPick: function (catName) { setTimeout(function () { editBudget(catName); }, 60); }
+  });
+}
 function totalHTML(list) {
-  var html = '<div class="card"><h3>Presupuestos del mes</h3><p class="muted">Toca una categoría para cambiar su límite mensual.</p>';
   var spent = {};
   list.forEach(function (t) {
     if (t.type !== 'expense') return;
-    /* Ronda dic 2026 (v13): 'Modificar saldo' no es flujo real y no sale
-       como categoría presupuestable. */
     if ((t.category || '') === 'Modificar saldo') return;
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return;
     spent[t.category || 'General'] = (spent[t.category || 'General'] || 0) + (+t.amount || 0);
   });
   var cats = new Set(Object.keys(spent).concat(Object.keys(curBudgets()).map(decodeBudgetKey)));
-  /* Por si hubiera un presupuesto guardado con ese nombre, tampoco sale. */
   cats.delete('Modificar saldo');
-  if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Agrega un gasto y luego ponle límite aquí.</p>';
+  var totalBudget = 0, totalBudgetSpent = 0;
   cats.forEach(function (cat) {
     var lim = getBudgetLimit(cat);
+    if (lim > 0) { totalBudget += lim; totalBudgetSpent += (spent[cat] || 0); }
+  });
+  var html = '';
+  html += monthProjectionHTML(list, totalBudget);
+  html += walletSettlementHTML(list);
+  html += '<div class="card"><div class="budget-head-row"><h3>Presupuestos del mes</h3>' +
+    '<button class="btn small secondary" type="button" onclick="openAddBudgetPicker()">+ Presupuesto</button></div>';
+  if (totalBudget > 0) {
+    var gPct = Math.round(totalBudgetSpent / totalBudget * 100);
+    var gOver = totalBudgetSpent > totalBudget;
+    var gWarn = !gOver && gPct >= 80;
+    html += '<div class="budget-summary"><div class="bhead"><b>Resumen global</b><span>' + fmt(totalBudgetSpent) + ' / ' + fmt(totalBudget) + '</span></div>' +
+      '<div class="bar' + budgetBarClass(totalBudget, totalBudgetSpent) + '"><div style="width:' + Math.min(100, gPct) + '%"></div></div>' +
+      '<div class="small">' + gPct + '% usado' +
+      (gOver ? ' · <span class="over-text">Exceso ' + fmt(totalBudgetSpent - totalBudget) + '</span>' :
+        (gWarn ? ' · <span class="warn-text">Cerca del límite · Quedan ' + fmt(totalBudget - totalBudgetSpent) + '</span>' :
+          ' · Disponible ' + fmt(totalBudget - totalBudgetSpent))) +
+      '</div></div>';
+  }
+  if (!cats.size) html += '<p class="muted">Aún no hay presupuestos. Toca "+ Presupuesto" para fijar un límite mensual a cualquier categoría.</p>';
+  var sortedCats = Array.from(cats).sort(function (a, b) {
+    var la = getBudgetLimit(a) > 0 ? 1 : 0, lb = getBudgetLimit(b) > 0 ? 1 : 0;
+    if (la !== lb) return lb - la;
+    return (spent[b] || 0) - (spent[a] || 0);
+  });
+  sortedCats.forEach(function (cat) {
+    var lim = getBudgetLimit(cat);
     var used = spent[cat] || 0;
-    /* Ronda dic 2026 (v13): el % es el real, sin tope en 100 (antes Total
-       decía "100% usado" y el detalle de la categoría "160% usado" con los
-       mismos datos). La barra sí se topa en 100% para no desbordar. */
     var pct = lim > 0 ? Math.round(used / lim * 100) : 0;
     var over = lim > 0 && used > lim;
+    var warn = lim > 0 && !over && pct >= 80;
     html += '<div class="budget"><div class="bhead"><span>' + esc(cat) + '</span><span>' + fmt(used) + (lim > 0 ? ' / ' + fmt(lim) : '') + '</span></div>' +
-      '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
-      (lim > 0 ? '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(used - lim) + '</span>' : '') + '</div>' : '<div class="small">Sin límite</div>') +
-      '<button class="linkbtn" type="button" onclick="editBudget(\'' + escJsAttr(cat) + '\')">Cambiar límite</button></div>';
+      '<div class="bar' + budgetBarClass(lim, used) + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
+      (lim > 0
+        ? '<div class="small">' + pct + '% usado' +
+          (over ? ' · <span class="over-text">Exceso ' + fmt(used - lim) + '</span>' :
+            (warn ? ' · <span class="warn-text">Cerca del límite</span>' : '')) + '</div>'
+        : '<div class="small">Sin límite</div>') +
+      '<button class="linkbtn" type="button" onclick="editBudget(\'' + escJsAttr(cat) + '\')">' + (lim > 0 ? 'Cambiar límite' : 'Poner límite') + '</button></div>';
   });
   return html + '</div>';
 }
@@ -2237,9 +2487,10 @@ function catBudgetHTML(d, spent) {
   if (!(lim > 0)) return '';
   var pct = Math.round(spent / lim * 100);
   var over = spent > lim;
+  var warn = !over && pct >= 80;
   return '<div class="card"><h3>Presupuesto</h3><div class="budget"><div class="bhead"><span>' + esc(d.name) + '</span><span>' + fmt(spent) + ' / ' + fmt(lim) + '</span></div>' +
-    '<div class="bar' + (over ? ' over' : '') + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
-    '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(spent - lim) + '</span>' : '') + '</div></div></div>';
+    '<div class="bar' + budgetBarClass(lim, spent) + '"><div style="width:' + Math.min(100, pct) + '%"></div></div>' +
+    '<div class="small">' + pct + '% usado' + (over ? ' · <span class="over-text">Exceso ' + fmt(spent - lim) + '</span>' : (warn ? ' · <span class="warn-text">Cerca del límite</span>' : '')) + '</div></div></div>';
 }
 /* 3. Promedio mensual de los últimos 6 meses (incluyendo el mes mostrado)
    y si ese mes va arriba o abajo del promedio. El color sigue la misma
@@ -2366,6 +2617,7 @@ function accMenuHTML(id, a) {
   return '<div class="accmenu">' +
     '<button type="button" onclick="event.stopPropagation(); openAccountDetail(\'' + jid + '\')">Ver detalle</button>' +
     '<button type="button" onclick="event.stopPropagation(); openEditAccount(\'' + jid + '\')">Editar</button>' +
+    '<button type="button" onclick="event.stopPropagation(); reconcileAccount(\'' + jid + '\')">✓ Marcar saldo verificado</button>' +
     '<button type="button" onclick="event.stopPropagation(); adjustBalance(\'' + jid + '\')">Modificar saldo</button>' +
     '<button type="button" onclick="event.stopPropagation(); toggleAccountVisible(\'' + jid + '\')">' + (accVisible(a) ? 'Ocultar' : 'Mostrar') + '</button>' +
     '<button type="button" class="danger-item" onclick="event.stopPropagation(); deleteAccount(\'' + jid + '\')">Eliminar</button>' +
@@ -2435,8 +2687,9 @@ function renderAccountsList() {
         ? '<div class="bal"><span class="credit-only">Saldo a pagar: ' + fmt(bal < 0 ? -bal : 0) + '</span></div>'
         : '<div class="bal">' + fmt(bal) + '</div>';
       var aid = escJsAttr(a._id);
+      var recTag = reconciledTagHTML(a, false);
       html += '<div class="accrow" onclick="openAccountDetail(\'' + aid + '\')"><div class="accinfo"><b>' + esc(a.name) + '</b>' +
-        (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + '</div>' +
+        (accDescription(a) ? '<span class="sub">' + esc(accDescription(a)) + '</span>' : '') + recTag + '</div>' +
         balHTML +
         '<div class="accmenu-wrap"><button class="kebab" type="button" aria-label="Opciones de la cuenta" onclick="event.stopPropagation(); toggleAccMenu(\'' + aid + '\')">⋯</button>' +
         accMenuHTML(a._id, a) + '</div></div>';
@@ -2455,6 +2708,33 @@ function closeAccMenu() {
   if (!openAccMenuId) return;
   openAccMenuId = null;
   if (currentTab === 'accounts' && accountsView === 'list') renderAccounts();
+}
+function reconciledDaysAgo(a) {
+  if (!a || !a.reconciledAt) return null;
+  var diff = Date.now() - (+a.reconciledAt || 0);
+  return Math.max(0, Math.floor(diff / 86400000));
+}
+function reconciledTagHTML(a) {
+  var d = reconciledDaysAgo(a);
+  if (d === null) return '';
+  if (d === 0) return '<span class="reconcile-tag fresh">✓ Verificado hoy</span>';
+  if (d === 1) return '<span class="reconcile-tag">✓ Hace 1 día</span>';
+  return '<span class="reconcile-tag">✓ Hace ' + d + ' d</span>';
+}
+function reconciledStatusText(a) {
+  var d = reconciledDaysAgo(a);
+  if (d === null) return 'Saldo sin conciliar aún';
+  if (d === 0) return '✓ Saldo verificado hoy';
+  if (d === 1) return '✓ Verificado hace 1 día';
+  return '✓ Verificado hace ' + d + ' días';
+}
+function reconcileAccount(id) {
+  var a = curAccounts()[id];
+  if (!a) return;
+  openAccMenuId = null;
+  dbUpdate(basePath() + '/accounts/' + id, { reconciledAt: Date.now() }).then(function () {
+    showToast('Saldo de "' + a.name + '" verificado hoy', 'ok');
+  });
 }
 function toggleAccountVisible(id) {
   var a = curAccounts()[id];
@@ -2542,6 +2822,8 @@ function renderAccountDetail() {
     '<h2>' + esc(a.name) + '</h2>' +
     '<button class="pencil" type="button" aria-label="Editar cuenta" onclick="openEditAccount(\'' + escJsAttr(detailAccId) + '\')">✎</button></div>';
   html += '<p class="small">' + esc(accountTypeLabel(a.type)) + (accDescription(a) ? ' · ' + esc(accDescription(a)) : '') + (accIncluded(a) ? '' : ' · No incluida en el Total') + '</p>';
+  html += '<div class="reconcile-bar"><span>' + reconciledStatusText(a) + '</span>' +
+    '<button class="btn small secondary" type="button" onclick="reconcileAccount(\'' + escJsAttr(detailAccId) + '\')">✓ Verificar hoy</button></div>';
   html += '<div class="subnav">' +
     '<button type="button" class="' + (detailTab === 'daily' ? 'active' : '') + '" onclick="setDetailTab(\'daily\')">Diario</button>' +
     '<button type="button" class="' + (detailTab === 'monthly' ? 'active' : '') + '" onclick="setDetailTab(\'monthly\')">Mensual</button>' +
@@ -2788,6 +3070,11 @@ function renderMore() {
     '<p class="muted">Crea, renombra, elimina o sal de tus carteras compartidas (' + sharedCount + (sharedCount === 1 ? ' cartera compartida' : ' carteras compartidas') + ').</p>' +
     '<button class="btn" type="button" onclick="showWalletsManager()">Gestionar carteras</button></div>';
 
+  html += '<div class="card"><h3>Archivo histórico (ahorro Firebase)</h3>' +
+    '<p class="muted">Mueve años cerrados a un archivo separado sin cambiar ningún saldo, para que la app sincronice menos datos cada vez.</p>' +
+    '<div class="btnrow"><button class="btn secondary" type="button" onclick="openArchiveYearPicker()">Archivar año cerrado</button>' +
+    '<button class="btn ghost" type="button" onclick="openRestoreArchivePicker()">Restaurar año</button></div></div>';
+
   html += '<div class="card"><h3>Respaldo</h3>' +
     '<button class="btn" type="button" onclick="exportBackup()">Exportar respaldo (JSON)</button>' +
     '<button class="btn secondary" type="button" onclick="exportExcel()">Descargar Excel</button>' +
@@ -2985,6 +3272,109 @@ function toggleTheme() {
   document.body.classList.toggle('dark', theme === 'dark');
   try { localStorage.setItem('cg_theme', theme); } catch (e) { /* noop */ }
   render();
+}
+function openArchiveYearPicker() {
+  var curYr = String(new Date().getFullYear());
+  var counts = {};
+  Object.values(curTransactions()).forEach(function (t) {
+    var y = String(t.date || '').slice(0, 4);
+    if (/^\d{4}$/.test(y) && y < curYr) counts[y] = (counts[y] || 0) + 1;
+  });
+  var yrs = Object.keys(counts).sort();
+  if (!yrs.length) { alert('No hay años cerrados anteriores a ' + curYr + ' con movimientos activos para archivar.'); return; }
+  openPicker({
+    title: 'Archivar año cerrado',
+    options: yrs.map(function (y) { return { value: y, label: y + ' (' + counts[y] + ' movimientos)' }; }),
+    selected: '',
+    searchable: false,
+    onPick: function (yr) { archiveClosedYear(yr); }
+  });
+}
+async function archiveClosedYear(yr) {
+  if (!confirm('¿Archivar todos los movimientos de ' + yr + '?\\n\\nSe moverán a transactions_archive/' + yr + ' y los saldos iniciales de tus cuentas se ajustarán automáticamente para que tus saldos actuales no cambien ni un centavo.')) return;
+  var bp = basePath();
+  var txs = curTransactions();
+  var accs = curAccounts();
+  var accDelta = {};
+  var archiveMap = {};
+  var updates = {};
+  var count = 0;
+  Object.entries(txs).forEach(function (kv) {
+    var id = kv[0], t = kv[1];
+    if (String(t.date || '').slice(0, 4) !== yr) return;
+    count++;
+    if (t.accountId) accDelta[t.accountId] = (accDelta[t.accountId] || 0) + signed(t);
+    var clean = { ...t }; delete clean._id;
+    archiveMap[id] = clean;
+    updates[bp + '/transactions/' + id] = null;
+    updates[bp + '/deleted/' + id] = Date.now();
+  });
+  if (!count) return;
+  Object.entries(accDelta).forEach(function (kv) {
+    var aid = kv[0], delta = kv[1];
+    var a = accs[aid];
+    if (!a) return;
+    var curInit = +a.initialBalance || 0;
+    updates[bp + '/accounts/' + aid + '/initialBalance'] = Math.round((curInit + delta) * 100) / 100;
+  });
+  try {
+    if (fbReady && fbDb && db && navigator.onLine) {
+      await fbDb.set(fbDb.ref(db, bp + '/transactions_archive/' + yr), {
+        archivedAt: Date.now(),
+        accountDeltas: accDelta,
+        transactions: archiveMap
+      });
+    }
+    await dbUpdate(updates);
+    showToast('Año ' + yr + ' archivado (' + count + ' movimientos)', 'ok');
+  } catch (e) {
+    alert('No se pudo archivar ' + yr + ': ' + (e.message || e));
+  }
+}
+async function openRestoreArchivePicker() {
+  if (!fbReady || !fbDb || !db || !navigator.onLine) { alert('Necesitas conexión a internet para consultar años archivados.'); return; }
+  try {
+    var bp = basePath();
+    var snap = await fbDb.get(fbDb.ref(db, bp + '/transactions_archive'));
+    var val = snap.val() || {};
+    var yrs = Object.keys(val).sort();
+    if (!yrs.length) { alert('No hay años archivados en esta cartera.'); return; }
+    openPicker({
+      title: 'Restaurar año archivado',
+      options: yrs.map(function (y) {
+        var n = Object.keys((val[y] && val[y].transactions) || {}).length;
+        return { value: y, label: y + ' (' + n + ' movimientos)' };
+      }),
+      selected: '',
+      searchable: false,
+      onPick: function (yr) { restoreArchivedYear(yr, val[yr]); }
+    });
+  } catch (e) { alert('No se pudo leer el archivo: ' + (e.message || e)); }
+}
+async function restoreArchivedYear(yr, bundle) {
+  if (!bundle || !bundle.transactions) return;
+  if (!confirm('¿Restaurar los movimientos de ' + yr + ' a la cartera activa?')) return;
+  var bp = basePath();
+  var accs = curAccounts();
+  var updates = {};
+  Object.entries(bundle.transactions).forEach(function (kv) {
+    updates[bp + '/transactions/' + kv[0]] = { ...kv[1], updatedAt: Date.now() };
+    updates[bp + '/deleted/' + kv[0]] = null;
+  });
+  Object.entries(bundle.accountDeltas || {}).forEach(function (kv) {
+    var aid = kv[0], delta = +kv[1] || 0;
+    var a = accs[aid];
+    if (!a) return;
+    var curInit = +a.initialBalance || 0;
+    updates[bp + '/accounts/' + aid + '/initialBalance'] = Math.round((curInit - delta) * 100) / 100;
+  });
+  try {
+    await dbUpdate(updates);
+    if (fbReady && fbDb && db && navigator.onLine) {
+      await fbDb.set(fbDb.ref(db, bp + '/transactions_archive/' + yr), null);
+    }
+    showToast('Año ' + yr + ' restaurado', 'ok');
+  } catch (e) { alert('No se pudo restaurar ' + yr + ': ' + (e.message || e)); }
 }
 function exportBackup() {
   var isPersonal = currentWalletId === 'personal';
@@ -3321,6 +3711,7 @@ function openForm(kind, editId, dateISO) {
   $('fPhotoPreview').classList.add('hidden');
   $('fPhotoPreview').removeAttribute('src');
   $('btnDeleteTx').classList.add('hidden');
+  if ($('btnCloneTx')) $('btnCloneTx').classList.add('hidden');
   $('formTitle').textContent = editId ? 'Editar movimiento' : 'Nuevo movimiento';
   $('fDate').value = dateISO || todayISO();
   $('fSubcategory').value = ''; $('fSubNew').value = ''; $('fAmount').value = ''; $('fNote').value = '';
@@ -3365,6 +3756,7 @@ function fillFormForEdit(id) {
     $('fAmount').value = formatCurrencyValue(out.amount);
     $('fNote').value = out.note || ''; $('fTag').value = out.tag || ''; $('fDescription').value = out.description || '';
     $('btnDeleteTx').classList.remove('hidden');
+    if ($('btnCloneTx')) $('btnCloneTx').classList.remove('hidden');
     return;
   }
   formKind = t.type === 'income' ? 'income' : 'expense';
@@ -3373,8 +3765,17 @@ function fillFormForEdit(id) {
   $('fSubcategory').value = t.subcategory || '';
   $('fAmount').value = formatCurrencyValue(t.amount);
   $('fNote').value = t.note || ''; $('fTag').value = t.tag || ''; $('fDescription').value = t.description || '';
-  if (t.photoDataUrl) { photoDataUrl = t.photoDataUrl; $('fPhotoPreview').src = t.photoDataUrl; $('fPhotoPreview').classList.remove('hidden'); }
+  if (t.photoDataUrl) {
+    photoDataUrl = t.photoDataUrl; $('fPhotoPreview').src = t.photoDataUrl; $('fPhotoPreview').classList.remove('hidden');
+  } else if (t.hasPhoto) {
+    loadReceiptPhoto(id).then(function (url) {
+      if (url && formEditId === id) {
+        photoDataUrl = url; $('fPhotoPreview').src = url; $('fPhotoPreview').classList.remove('hidden');
+      }
+    });
+  }
   $('btnDeleteTx').classList.remove('hidden');
+  if ($('btnCloneTx')) $('btnCloneTx').classList.remove('hidden');
 }
 function setFormKind(kind) {
   formKind = kind;
@@ -3667,7 +4068,13 @@ async function saveForm(keepOpen) {
     description: ($('fDescription').value || '').trim(),
     createdAt: Date.now()
   };
-  if (photoDataUrl) common.photoDataUrl = photoDataUrl;
+  if (currentUser) {
+    common.createdBy = currentUser.uid;
+    if (currentUser.email) common.createdByEmail = currentUser.email;
+  }
+  /* v19: fotos de recibo van en receipts/{txId} para no engordar transactions */
+  var pendingPhoto = photoDataUrl || null;
+  if (pendingPhoto) common.hasPhoto = true;
   /* Solo al crear (no al editar): avisar si ya existe uno igual hoy. */
   if (!formEditId && !formEditTransferId) {
     var dupAccount = formKind === 'transfer' ? $('fFrom').value : formAccountId;
@@ -3710,8 +4117,17 @@ async function saveForm(keepOpen) {
         var old = curTransactions()[formEditId] || {};
         tx.createdAt = old.createdAt || Date.now();
         if (old.generatedKey) tx.generatedKey = old.generatedKey;
+        if (old.createdBy) { tx.createdBy = old.createdBy; if (old.createdByEmail) tx.createdByEmail = old.createdByEmail; }
+        if (!pendingPhoto && old.hasPhoto) tx.hasPhoto = true;
       }
       await dbSet(basePath() + '/transactions/' + id, tx);
+      if (pendingPhoto) {
+        var rPath = basePath() + '/receipts/' + id;
+        receiptCache[rPath] = pendingPhoto;
+        if (fbReady && fbDb && db && navigator.onLine) {
+          fbDb.set(fbDb.ref(db, rPath), pendingPhoto).catch(function (e) { console.warn('No se pudo subir recibo:', e); });
+        }
+      }
       /* Recurrente: solo al crear (no al editar), solo ingreso/gasto. */
       if (!formEditId && repeat !== 'none') {
         var anchorDay = +String(date).slice(8, 10) || 1;
@@ -3726,28 +4142,156 @@ async function saveForm(keepOpen) {
     $('formMsg').textContent = 'No se pudo guardar: ' + (e.message || e);
     return;
   }
+  if (formKind === 'expense') checkBudgetAlertAfterSave(common.category, date);
   if (keepOpen) {
     $('fAmount').value = ''; $('fNote').value = ''; $('fDescription').value = ''; $('fFee').value = '';
     photoDataUrl = null; $('fPhoto').value = ''; $('fPhotoPreview').classList.add('hidden');
     $('formMsg').textContent = 'Guardado. Puedes agregar otro movimiento.';
     formEditId = null; formEditTransferId = null;
     $('btnDeleteTx').classList.add('hidden');
+    if ($('btnCloneTx')) $('btnCloneTx').classList.add('hidden');
     $('formTitle').textContent = 'Nuevo movimiento';
   } else closeForm();
 }
 function editTx(id) { openForm(null, id); var t = curTransactions()[id]; if (t) setFormKind(isTransfer(t) ? 'transfer' : (t.type === 'income' ? 'income' : 'expense')); }
+function checkBudgetAlertAfterSave(cat, dateISO) {
+  if (!cat || cat === 'Modificar saldo') return;
+  var lim = getBudgetLimit(cat);
+  if (!(lim > 0)) return;
+  var ym = String(dateISO || todayISO()).slice(0, 7);
+  var used = 0;
+  Object.values(curTransactions()).forEach(function (t) {
+    if (t.type !== 'expense' || (t.category || 'General') !== cat) return;
+    if (monthOf(t.date) !== ym) return;
+    var acc = t.accountId ? curAccounts()[t.accountId] : null;
+    if (acc && !accIncluded(acc)) return;
+    used += (+t.amount || 0);
+  });
+  var pct = Math.round(used / lim * 100);
+  if (used > lim) {
+    showToast('Presupuesto superado en ' + cat + ': ' + fmt(used) + ' / ' + fmt(lim) + ' (exceso ' + fmt(used - lim) + ')', 'over');
+  } else if (pct >= 80) {
+    showToast(cat + ' llegó al ' + pct + '% de tu presupuesto (' + fmt(used) + ' / ' + fmt(lim) + ')', 'warn');
+  }
+}
+function cloneCurrentTx() {
+  formEditId = null;
+  formEditTransferId = null;
+  $('fDate').value = todayISO();
+  $('formTitle').textContent = 'Nuevo movimiento (copia)';
+  $('btnDeleteTx').classList.add('hidden');
+  if ($('btnCloneTx')) $('btnCloneTx').classList.add('hidden');
+  showToast('Movimiento clonado con fecha de hoy. Toca Guardar.', 'ok');
+}
+function openFavoritesPicker() {
+  var favs = curFavorites();
+  var list = Object.entries(favs).map(function (kv) { return { id: kv[0], ...kv[1] }; })
+    .sort(function (a, b) { return String(a.label || '').localeCompare(String(b.label || '')); });
+  var opts = [
+    { value: '__save__', label: '★ Guardar formulario actual como frecuente' }
+  ];
+  list.forEach(function (f) {
+    var acc = f.accountId && curAccounts()[f.accountId] ? curAccounts()[f.accountId].name : '';
+    var sub = [f.category, acc, f.amount ? fmt(f.amount) : ''].filter(Boolean).join(' · ');
+    opts.push({ value: 'use:' + f.id, label: (f.label || f.note || f.category || 'Frecuente') + (sub ? ' — ' + sub : '') });
+  });
+  if (list.length) opts.push({ value: '__manage__', label: '🗑 Eliminar un frecuente...' });
+  openPicker({
+    title: 'Movimientos frecuentes',
+    options: opts,
+    selected: '',
+    searchable: list.length > 6,
+    onPick: function (v) {
+      if (v === '__save__') saveCurrentAsFavorite();
+      else if (v === '__manage__') setTimeout(openDeleteFavoritePicker, 60);
+      else if (v.indexOf('use:') === 0) applyFavorite(v.slice(4));
+    }
+  });
+}
+function saveCurrentAsFavorite() {
+  var defaultName = ($('fNote').value || '').trim() || chosenCategory() || 'Mi frecuente';
+  var label = prompt('Nombre para este movimiento frecuente:', defaultName);
+  if (label === null) return;
+  label = label.trim();
+  if (!label) return;
+  var amt = parseAmount($('fAmount').value);
+  var fav = {
+    label: label,
+    kind: formKind,
+    accountId: formKind === 'transfer' ? '' : (formAccountId || ''),
+    fromId: formKind === 'transfer' ? ($('fFrom').value || '') : '',
+    toId: formKind === 'transfer' ? ($('fTo').value || '') : '',
+    category: chosenCategory(),
+    subcategory: formKind === 'transfer' ? '' : chosenSubcategory(),
+    amount: (!isNaN(amt) && amt > 0) ? Math.round(amt * 100) / 100 : 0,
+    note: ($('fNote').value || '').trim(),
+    tag: (formKind === 'transfer' || formKind === 'income') ? '' : chosenTag(),
+    description: ($('fDescription').value || '').trim(),
+    updatedAt: Date.now()
+  };
+  dbSet(basePath() + '/favorites/' + uid(), fav).then(function () {
+    showToast('Frecuente "' + label + '" guardado', 'ok');
+  });
+}
+function applyFavorite(id) {
+  var f = curFavorites()[id];
+  if (!f) return;
+  formKind = f.kind || 'expense';
+  if (formKind === 'transfer') {
+    if (f.fromId) $('fFrom').value = f.fromId;
+    if (f.toId) $('fTo').value = f.toId;
+  } else if (f.accountId && curAccounts()[f.accountId]) {
+    formAccountId = f.accountId;
+  }
+  $('fCategory').value = f.category || '';
+  $('fSubcategory').value = f.subcategory || '';
+  $('fAmount').value = f.amount > 0 ? formatCurrencyValue(f.amount) : '';
+  $('fNote').value = f.note || '';
+  $('fTag').value = f.tag || '';
+  $('fDescription').value = f.description || '';
+  setFormKind(formKind);
+  if (f.category) { $('fCategory').value = f.category; setSelectBtnLabel('fCategoryBtn', f.category); refreshSubcategoryField(true); }
+  showToast('Plantilla "' + (f.label || 'frecuente') + '" aplicada', 'ok');
+}
+function openDeleteFavoritePicker() {
+  var list = Object.entries(curFavorites()).map(function (kv) { return { id: kv[0], ...kv[1] }; });
+  if (!list.length) return;
+  openPicker({
+    title: 'Eliminar frecuente',
+    options: list.map(function (f) { return { value: f.id, label: f.label || f.category || 'Frecuente' }; }),
+    selected: '',
+    searchable: false,
+    onPick: function (id) {
+      var f = curFavorites()[id];
+      if (!f || !confirm('¿Eliminar el frecuente "' + (f.label || '') + '"?')) return;
+      dbRemove(basePath() + '/favorites/' + id).then(function () { showToast('Frecuente eliminado'); });
+    }
+  });
+}
 async function deleteCurrentTx() {
   if (!formEditId && !formEditTransferId) return;
   if (!confirm('¿Eliminar este movimiento?')) return;
+  var bp = basePath();
+  var now = Date.now();
   try {
+    var updates = {};
     if (formEditTransferId) {
-      var updates = {};
       Object.entries(curTransactions()).forEach(function (kv) {
-        if (kv[1].transferId === formEditTransferId) updates[basePath() + '/transactions/' + kv[0]] = null;
+        if (kv[1].transferId === formEditTransferId) {
+          updates[bp + '/transactions/' + kv[0]] = null;
+          updates[bp + '/deleted/' + kv[0]] = now;
+          delete receiptCache[bp + '/receipts/' + kv[0]];
+        }
       });
       await dbUpdate(updates);
     } else {
-      await dbRemove(basePath() + '/transactions/' + formEditId);
+      updates[bp + '/transactions/' + formEditId] = null;
+      updates[bp + '/deleted/' + formEditId] = now;
+      delete receiptCache[bp + '/receipts/' + formEditId];
+      await dbUpdate(updates);
+      if (fbReady && fbDb && db && navigator.onLine) {
+        fbDb.set(fbDb.ref(db, bp + '/receipts/' + formEditId), null).catch(function () { /* noop */ });
+      }
     }
     closeForm();
   } catch (e) { $('formMsg').textContent = 'No se pudo eliminar: ' + (e.message || e); }
@@ -4009,6 +4553,8 @@ function wireUp() {
     if (openAccMenuId && !e.target.closest('.accmenu-wrap')) closeAccMenu();
   });
   $('btnDeleteTx').addEventListener('click', deleteCurrentTx);
+  if ($('btnCloneTx')) $('btnCloneTx').addEventListener('click', cloneCurrentTx);
+  if ($('btnFavForm')) $('btnFavForm').addEventListener('click', openFavoritesPicker);
   /* v14: al volver la conexión se reintenta la cola y se reconectan los
      listeners; al perderla solo cambia la píldora (nada debe fallar). */
   window.addEventListener('online', onReconnect);
