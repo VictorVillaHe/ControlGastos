@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard Financiero - ControlGastos</title>
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:#0a0a1a;color:#e0e0e0;min-height:100vh}
+.header{background:linear-gradient(135deg,#1a1a2e,#16213e);padding:14px 20px;border-bottom:2px solid #4ECDC4;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+.header h1{font-size:1.3rem;color:#fff}.header h1 span{color:#4ECDC4}
+.filters{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.filters label{font-size:.78rem;color:#aaa}
+select{background:#0f1123;color:#4ECDC4;border:1px solid #333;padding:6px 10px;border-radius:8px;font-size:.8rem;cursor:pointer}
+.btn{border:none;padding:7px 14px;border-radius:8px;font-weight:700;cursor:pointer;font-size:.8rem;display:inline-flex;align-items:center;gap:4px}
+.btn:hover{transform:scale(1.05)}
+.btn-p{background:linear-gradient(135deg,#4ECDC4,#45B7D1);color:#0a0a1a}
+.btn-d{background:linear-gradient(135deg,#FF6B6B,#ee5a6f);color:#fff}
+.btn-u{background:linear-gradient(135deg,#F8B739,#e6a020);color:#0a0a1a;position:relative;overflow:hidden;padding:8px 18px}
+.btn-u input{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.upload-msg{font-size:.72rem;padding:3px 10px;border-radius:6px;display:none}
+.upload-msg.ok{display:inline;background:#4ECDC433;color:#4ECDC4}
+.year-checks{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.yr-chk{display:none}.yr-lbl{padding:5px 12px;border-radius:8px;font-size:.8rem;font-weight:600;cursor:pointer;border:1px solid #333;color:#888;background:#0f1123;user-select:none}
+.yr-chk:checked+.yr-lbl{background:#4ECDC433;color:#4ECDC4;border-color:#4ECDC4}
+.grupo-badge{font-size:.68rem;padding:3px 8px;border-radius:6px;background:#4ECDC422;color:#4ECDC4;border:1px solid #4ECDC444}
+.tabs{display:flex;gap:0;padding:0 20px;margin-top:8px;flex-wrap:wrap}
+.tab{padding:8px 16px;background:#1a1a2e;color:#888;border:1px solid #333;border-bottom:none;border-radius:8px 8px 0 0;cursor:pointer;font-weight:600;font-size:.8rem;user-select:none}
+.tab.active{background:#16213e;color:#4ECDC4;border-color:#4ECDC4;border-bottom:2px solid #16213e;margin-bottom:-1px;z-index:1}
+.tab:hover:not(.active){color:#fff}
+.tab-content{display:none;padding:14px 20px}.tab-content.active{display:block}
+.tab-divider{border-top:1px solid #333;margin:0 20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;padding:10px 0}
+.kpi{background:linear-gradient(135deg,#1a1a2e,#16213e);border-radius:12px;padding:12px 8px;text-align:center;border:1px solid #333}
+.kpi:hover{border-color:#4ECDC4}
+.kpi .ic{font-size:1.1rem}.kpi .lb{font-size:.62rem;color:#888;text-transform:uppercase;margin-top:2px}
+.kpi .vl{font-size:1.05rem;font-weight:800;margin-top:2px}
+.kpi .trend{font-size:.6rem;margin-top:2px;font-weight:600}
+.kpi .trend.up{color:#4ECDC4}.kpi .trend.down{color:#FF6B6B}
+.g .vl{color:#4ECDC4}.r .vl{color:#FF6B6B}.b .vl{color:#45B7D1}.y .vl{color:#FFEAA7}.p .vl{color:#DDA0DD}.o .vl{color:#F8B739}.cy .vl{color:#01A3A4}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:10px 0}
+.cc{background:#1a1a2e;border-radius:12px;padding:12px;border:1px solid #222;min-height:340px}
+.cc.full{grid-column:1/-1}
+.cc h3{color:#fff;font-size:.85rem;margin-bottom:5px;padding-bottom:4px;border-bottom:1px solid #333}
+.cc h3 small{color:#555;font-size:.62rem;font-style:italic}
+.ag{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:10px 0}
+.agrp{background:#1a1a2e;border-radius:12px;padding:14px;border:1px solid #222}
+.agrp h3{color:#4ECDC4;font-size:.88rem;margin-bottom:8px;padding-bottom:5px;border-bottom:1px solid #333}
+.agrp .note{color:#666;font-size:.65rem;margin:-4px 0 8px}
+.arow{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #1f1f3a}.arow:last-child{border-bottom:none}
+.aname{font-size:.78rem;color:#ccc}.abal{font-size:.82rem;font-weight:700}
+.abal.pos{color:#4ECDC4}.abal.neg{color:#FF6B6B}
+.atot{display:flex;justify-content:space-between;padding:6px 0 0;margin-top:4px;border-top:2px solid #333;font-weight:800}
+.atot .tl{color:#FFEAA7;font-size:.82rem}.atot .tv{color:#FFEAA7;font-size:.9rem}
+.pat{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;padding:10px 0}
+.pc{background:linear-gradient(135deg,#1a1a2e,#16213e);border-radius:12px;padding:14px;text-align:center;border:1px solid #333}
+.pc .pi{font-size:1.5rem}.pc .pl{font-size:.65rem;color:#888;text-transform:uppercase;margin-top:3px}
+.pc .pv{font-size:1.2rem;font-weight:800;margin-top:3px}.pc .pn{font-size:.6rem;color:#666;margin-top:2px}
+.tw{background:#1a1a2e;border-radius:12px;overflow:hidden;border:1px solid #222;max-height:500px;overflow-y:auto}
+table{width:100%;border-collapse:collapse}
+th{background:#16213e;color:#4ECDC4;padding:7px 10px;text-align:left;font-size:.73rem;position:sticky;top:0;z-index:1}
+td{padding:6px 10px;border-bottom:1px solid #1f1f3a;font-size:.73rem;color:#ccc}
+tr:hover td{background:#16213e}
+.tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:.65rem;font-weight:600}
+.tx-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:10px 0}
+.tx-sec{background:#1a1a2e;border-radius:12px;border:1px solid #222;overflow:hidden}
+.tx-sec .tw{max-height:350px;border:none;border-radius:0}
+.tx-hdr{padding:8px 12px 5px;border-bottom:1px solid #333;display:flex;align-items:center;gap:8px;font-size:.85rem;font-weight:700}
+.tx-badge{font-size:.68rem;padding:2px 9px;border-radius:10px;font-weight:700}
+.modal-bg{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.75);z-index:500;justify-content:center;align-items:center}
+.modal-bg.show{display:flex}
+.modal{background:#1a1a2e;border:1px solid #4ECDC4;border-radius:16px;padding:24px;max-width:850px;width:92%;max-height:85vh;overflow-y:auto}
+.modal h2{color:#4ECDC4;font-size:1.1rem;margin-bottom:4px}
+.modal .msub{color:#888;font-size:.78rem;margin-bottom:12px}
+.modal .cbtn{float:right;background:none;border:none;color:#888;font-size:1.3rem;cursor:pointer;padding:4px 8px}
+.modal .cbtn:hover{color:#FF6B6B}
+.modal .dsum{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px}
+.modal .dc{background:#0f1123;border-radius:8px;padding:8px;text-align:center;border:1px solid #333}
+.modal .dc .dl{font-size:.6rem;color:#888;text-transform:uppercase}.modal .dc .dv{font-size:.95rem;font-weight:700;color:#4ECDC4;margin-top:2px}
+.insights-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:10px 0}
+.ic2{background:#1a1a2e;border-radius:12px;padding:14px;border:1px solid #222}
+.ic2.full{grid-column:1/-1}
+.ic2 h3{color:#fff;font-size:.85rem;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #333}
+.ic2 h3 small{color:#555;font-size:.62rem;font-style:italic}
+.ii{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid #1f1f3a}
+.ii:last-child{border-bottom:none}
+.ii .iic{font-size:1.2rem;min-width:26px;text-align:center}
+.ii .iib{flex:1}.ii .iib .iit{font-size:.78rem;font-weight:700;color:#fff;margin-bottom:2px}
+.ii .iib .iitx{font-size:.72rem;color:#aaa;line-height:1.5}
+.rule-bar{height:26px;border-radius:8px;overflow:hidden;display:flex;margin:6px 0;cursor:pointer}
+.rule-bar div{display:flex;align-items:center;justify-content:center;font-size:.68rem;font-weight:700;color:#0a0a1a}
+.mini-bar{height:8px;border-radius:4px;background:#1f1f3a;overflow:hidden;margin-top:3px}
+.mini-bar div{height:100%;border-radius:4px}
+
+.budget-row{display:grid;grid-template-columns:120px 1fr 80px 80px 60px;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid #1f1f3a;cursor:pointer;font-size:.73rem}
+.budget-row:hover{background:#16213e;border-radius:4px}
+.budget-cat{color:#ccc;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.budget-bar-wrap{height:18px;background:#0f1123;border-radius:9px;overflow:hidden;position:relative}
+.budget-bar{height:100%;border-radius:9px}
+.budget-bar-proj{position:absolute;top:0;height:100%;border-right:2px dashed #fff;opacity:.5}
+.budget-val{text-align:right;font-weight:700;font-size:.72rem}
+.budget-bud{text-align:right;color:#888;font-size:.68rem}
+.budget-pct{text-align:center;font-weight:800;font-size:.72rem;border-radius:6px;padding:2px 4px}
+.budget-header{display:grid;grid-template-columns:120px 1fr 80px 80px 60px;gap:8px;padding:4px 0 8px;border-bottom:2px solid #333;font-size:.65rem;color:#4ECDC4;text-transform:uppercase;font-weight:700}
+
+.footer{text-align:center;padding:10px;color:#555;font-size:.65rem;border-top:1px solid #222;margin-top:12px}
+.landing{display:flex;justify-content:center;align-items:center;min-height:80vh;padding:40px}
+.lbox{background:#1a1a2e;border:2px dashed #4ECDC4;border-radius:20px;padding:50px 35px;text-align:center;max-width:550px;width:100%;cursor:pointer;position:relative}
+.lbox:hover{border-color:#FFEAA7;background:#16213e}
+.lbox input{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.lbox h2{color:#4ECDC4;margin:12px 0 8px;font-size:1.3rem}
+.lbox p{color:#888;font-size:.85rem;line-height:1.6}
+.main-app{display:none}
+.drop-overlay{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(78,205,196,.12);z-index:300;justify-content:center;align-items:center;pointer-events:none}
+.drop-overlay.show{display:flex}
+.drop-overlay .inner{background:#1a1a2e;border:3px dashed #4ECDC4;border-radius:20px;padding:50px;text-align:center}
+.drop-overlay .inner p{color:#4ECDC4;font-size:1.3rem;font-weight:700}
+@media(max-width:768px){.charts,.tx-grid,.insights-grid{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}.header{flex-direction:column;text-align:center}}
+</style>
+</head>
+<body>
+<div class="drop-overlay" id="dropOverlay"><div class="inner"><p>Suelta tu Excel aqui</p></div></div>
+<div class="modal-bg" id="drillModal"><div class="modal"><button class="cbtn" onclick="closeDrill()">X</button><h2 id="drillTitle"></h2><div class="msub" id="drillSub"></div><div class="dsum" id="drillSum"></div><div class="tw" style="max-height:380px"><table id="drillTbl"><thead id="drillTH"></thead><tbody id="drillTB"></tbody></table></div></div></div>
+<div class="landing" id="LS"><div class="lbox"><input type="file" id="landingFile" accept=".xlsx,.xls"><div style="font-size:3.5rem">&#128194;</div><h2>Dashboard v4.2</h2><p>Sube tu <strong>Gastos App.xlsx</strong><br><em style="color:#4ECDC4">Inteligencia Financiera</em></p><br><span class="btn btn-p" style="font-size:1rem;padding:12px 28px">Seleccionar</span></div></div>
+<div class="main-app" id="MA">
+<div class="header">
+<h1>&#128202; <span>Dashboard</span> - Victor Villa</h1>
+<div class="filters">
+<label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
+<label>Mes:</label><select id="fM"><option value="all">Todos</option></select>
+<button class="btn btn-p" onclick="applyFilters()">Aplicar</button>
+<button class="btn btn-d" onclick="resetF()">Reset</button>
+<button class="btn btn-u">Nuevo Excel<input type="file" id="fileInput" accept=".xlsx,.xls"></button>
+<span class="upload-msg" id="uploadMsg"></span>
+<label for="fSince">Desde:</label><input type="date" id="fSince" value="2023-09-01" style="background:#0f1123;color:#4ECDC4;border:1px solid #4ECDC444;padding:5px 8px;border-radius:8px;font-size:.78rem"><a href="./index.html" class="btn btn-p" style="text-decoration:none">← App</a>
+</div></div>
+<div class="tabs">
+<div class="tab active" onclick="switchTab('gastos',this)">Gastos</div>
+<div class="tab" onclick="switchTab('intel',this)">Inteligencia</div>
+<div class="tab" onclick="switchTab('cuentas',this)">Saldos</div>
+<div class="tab" onclick="switchTab('patrimonio',this)">Patrimonio</div>
+</div>
+<div class="tab-divider"></div>
+<div class="tab-content active" id="tab-gastos">
+<div class="kpis" id="kC"></div>
+<div class="charts">
+<div class="cc full"><h3>Ingresos vs Gastos (Proyeccion 6m)</h3><div id="cTrend"></div></div>
+<div class="cc"><h3>Distribucion Gastos</h3><div id="cPie"></div></div>
+<div class="cc"><h3>Top 10 Categorias <small>click detalle</small></h3><div id="cBar"></div></div>
+<div class="cc"><h3>Tasa Ahorro con Tendencia</h3><div id="cSav"></div></div>
+<div class="cc"><h3>Metodos de Pago <small>click detalle</small></h3><div id="cPay"></div></div>
+<div class="cc full"><h3>Gastos por Dia <small>click detalle</small></h3><div id="cDow"></div></div>
+<div class="cc"><h3>Composicion Ingresos <small>click detalle</small></h3><div id="cInc"></div></div>
+<div class="cc"><h3>Gasto Mensual <small>click detalle</small></h3><div id="cGastoMes"></div></div>
+</div>
+<h3 style="color:#fff;padding:8px 0 4px;font-size:.9rem">Transacciones</h3>
+<div class="tx-grid">
+<div class="tx-sec"><div class="tx-hdr" style="color:#FF6B6B">Gastos <span class="tx-badge" style="background:#FF6B6B33;color:#FF6B6B" id="cntG"></span></div><div class="tw"><table><thead><tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr></thead><tbody id="tbG"></tbody></table></div></div>
+<div class="tx-sec"><div class="tx-hdr" style="color:#4ECDC4">Ingresos <span class="tx-badge" style="background:#4ECDC433;color:#4ECDC4" id="cntI"></span></div><div class="tw"><table><thead><tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr></thead><tbody id="tbI"></tbody></table></div></div>
+<div class="tx-sec"><div class="tx-hdr" style="color:#45B7D1">Transfer In <span class="tx-badge" style="background:#45B7D133;color:#45B7D1" id="cntTI"></span></div><div class="tw"><table><thead><tr><th>Fecha</th><th>Cuenta</th><th>Desc</th><th>Importe</th><th>Destino</th></tr></thead><tbody id="tbTI"></tbody></table></div></div>
+<div class="tx-sec"><div class="tx-hdr" style="color:#F8B739">Transfer Out <span class="tx-badge" style="background:#F8B73933;color:#F8B739" id="cntTO"></span></div><div class="tw"><table><thead><tr><th>Fecha</th><th>Cuenta</th><th>Desc</th><th>Importe</th><th>Destino</th></tr></thead><tbody id="tbTO"></tbody></table></div></div>
+</div></div>
+<div class="tab-content" id="tab-intel">
+<div class="kpis" id="kIntel"></div>
+<div class="insights-grid">
+<div class="ic2 full" style="border:1px solid #4ECDC444">
+  <h3 style="color:#4ECDC4;font-size:.95rem">&#x1F3AF; Velocimetro del Mes — Control de Presupuesto <small>click en categoria para detalle</small></h3>
+  <div id="budgetKPIs" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px"></div>
+  <div id="paceGauge" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    <div id="paceChart" style="flex:1;min-width:250px"></div>
+    <div id="budgetSummary" style="flex:1;min-width:250px"></div>
+  </div>
+  <div class="budget-header"><span>Categoria</span><span>Progreso</span><span>Gastado</span><span>Presupuesto</span><span>%</span></div>
+  <div id="budgetRows" style="max-height:400px;overflow-y:auto"></div>
+</div>
+
+<div class="ic2"><h3>Salud Financiera</h3><div id="gaugeScore"></div><div id="scoreDetails" style="margin-top:8px"></div></div>
+<div class="ic2"><h3>Insights Automaticos</h3><div id="smartInsights"></div></div>
+<div class="ic2 full"><h3>Mapa de Calor <small>click detalle</small></h3><div id="heatmap"></div></div>
+<div class="ic2"><h3>Estacionalidad <small>click detalle</small></h3><div id="seasonality"></div></div>
+<div class="ic2"><h3>Regla 50/30/20</h3><div id="ruleAnalysis"></div></div>
+<div class="ic2"><h3>Tendencia Top Categorias <small>click detalle</small></h3><div id="catTrends"></div></div>
+<div class="ic2"><h3>Anomalias</h3><div id="anomalies" style="max-height:280px;overflow-y:auto"></div></div>
+<div class="ic2"><h3>Terreno Villa Norte</h3><div id="terrenoProj"></div></div>
+<div class="ic2"><h3>Patrimonio Futuro</h3><div id="futureProj"></div></div>
+<div class="ic2"><h3>Mes vs Mismo Mes A&ntilde;o Anterior</h3><div id="monthVsMonth"></div></div>
+<div class="ic2"><h3>Gastos Hormiga (&lt;$150)</h3><div id="antExpenses"></div></div>
+<div class="ic2"><h3>Alertas del Mes</h3><div id="monthAlerts"></div></div>
+<div class="ic2"><h3>Racha de Ahorro</h3><div id="savStreak"></div></div>
+<div class="ic2"><h3>Presupuesto vs Real (Top Categorias)</h3><div id="budgetVsActual"></div></div>
+</div></div>
+<div class="tab-content" id="tab-cuentas">
+<div class="kpis" id="kA"></div><div class="ag" id="aG"></div>
+<div class="charts" style="margin-top:8px"><div class="cc"><h3>Liquidez <small>click detalle</small></h3><div id="cLiq"></div></div><div class="cc"><h3>Inversiones <small>click detalle</small></h3><div id="cInv"></div></div></div>
+</div>
+<div class="tab-content" id="tab-patrimonio">
+<div class="pat" id="pCards"></div>
+<div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
+</div></div>
+<div class="footer" id="footerTxt">Dashboard v4.2 Intelligence Edition</div>
+<script>
+let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
+const MN=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
+const CL=['#FF6B6B','#4ECDC4','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3','#54A0FF','#5F27CD','#01A3A4','#F8B739','#FC427B','#BDC581','#D6A2E8','#82CCDD'];
+const LB={paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#ccc',size:11},margin:{l:55,r:20,t:10,b:50}};
+const fmt=n=>'$'+Math.round(n).toLocaleString('es-MX');
+const HIDE=['Caja Chica','Caja Chica ','Fiesta','Light','Plazo','Vales de despensa'];
+const AM={'Cuentas bancarias':'Liquidez','Nu':'Liquidez','Mercado Pago d\u00e9bito ':'Liquidez','Mercado Pago d\u00e9bito':'Liquidez','Mercado pago':'Tarjeta Crédito','Dinero en efectivo':'Liquidez','Free':'Tarjeta Cr\u00e9dito','U':'Tarjeta Cr\u00e9dito','Amex':'Tarjeta Cr\u00e9dito','GBM':'Inversiones','Cetes Bonos':'Inversiones','Afore':'Inversiones','Casa Villanorte':'Patrimonio Inmueble','Terreno Villa Norte':'Patrimonio Inmueble','Hilux':'Patrimonio Veh\u00edculo','IA maestr\u00eda ':'Inversi\u00f3n Educativa','IA maestr\u00eda':'Inversi\u00f3n Educativa'};
+const DIAS=['Lun','Mar','Mi\u00e9','Jue','Vie','S\u00e1b','Dom'];
+const NEEDS=['Casa','Casa Villanorte','Transporte','Impuestos','Terreno Villa norte ','Budget mensual','Gim'];
+const WANTS=['Comida','Entretenimiento','Vestimenta','Plataformas','Herramientas','Familia'];
+const TERRENO_DEBT=1520000,TERRENO_CAT=0.085,SALARY=94000,INFON_PCT=0.05;
+function mL(p){var s=p.split('-');return MN[parseInt(s[1])-1]+'-'+s[0].slice(2);}
+
+function processExcel(wb){
+try{
+var sn=wb.SheetNames.find(function(x){return x.toLowerCase().indexOf('base')>=0})||wb.SheetNames[0];
+var raw=XLSX.utils.sheet_to_json(wb.Sheets[sn],{defval:''});if(!raw.length)throw new Error('Vacia');
+var K=Object.keys(raw[0]);
+var dC=K.find(function(k){return k.indexOf('per\u00edodo')>=0||k.indexOf('periodo')>=0})||'Seg\u00fan un per\u00edodo';
+var tC=K.find(function(k){return k.indexOf('Ingreso/Gasto')>=0})||'Ingreso/Gasto';
+var gC=K.find(function(k){return k.trim().indexOf('Grupo')===0})||'Grupo ';
+var cC=K.find(function(k){return k==='Categor\u00eda'})||'Categor\u00eda';
+var sC=K.find(function(k){return k.indexOf('Subcateg')>=0})||'Subcategor\u00edas';
+var eC=K.find(function(k){return k.indexOf('Descripci\u00f3n')>=0})||'Descripci\u00f3n';
+var aC=K.find(function(k){return k==='Importe'})||'Importe';
+var uC=K.find(function(k){return k==='Cuentas'})||'Cuentas';
+var rows=raw.map(function(r){var d=r[dC];if(typeof d==='number')d=new Date((d-25569)*86400000);else d=new Date(d);if(isNaN(d.getTime()))return null;return{fecha:d,fs:d.toISOString().slice(0,10),y:d.getFullYear(),m:d.getMonth()+1,dow:d.getDay()===0?6:d.getDay()-1,tipo:(r[tC]||'').trim(),grp:(r[gC]||'').toString().trim(),cat:(r[cC]||'').trim(),sub:(r[sC]||'').toString().trim(),desc:(r[eC]||'').toString().trim(),amt:parseFloat(r[aC])||0,acct:(r[uC]||'').trim()};}).filter(Boolean);
+var aI={},aO={};rows.forEach(function(r){var c=r.acct;if(HIDE.indexOf(c)>=0)return;aI[c]=(aI[c]||0);aO[c]=(aO[c]||0);if(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')aI[c]+=r.amt;if(r.tipo==='Gastos'||r.tipo==='Dinero gastado')aO[c]+=r.amt;});
+var accts=[];rows.forEach(function(r){if(accts.indexOf(r.acct)<0&&HIDE.indexOf(r.acct)<0)accts.push(r.acct);});
+var balances=accts.map(function(c){return{cuenta:c,saldo:(aI[c]||0)-(aO[c]||0),tipo:tipoCuentaDashboard(c)}}).filter(function(b){return Math.abs(b.saldo)>1});
+var bT=function(t){return balances.filter(function(b){return b.tipo===t}).reduce(function(x,b){return x+b.saldo},0)};
+var liq=bT('Liquidez'),dtc=bT('Tarjeta Cr\u00e9dito'),inv=bT('Inversiones'),edu=bT('Inversi\u00f3n Educativa'),pinm=bT('Patrimonio Inmueble'),pveh=bT('Patrimonio Veh\u00edculo');
+var summary={liquidez:liq,deuda_tc:dtc,disponible:liq+dtc,inversiones:inv,inv_educativa:edu,patrimonio_inmueble:pinm,patrimonio_vehiculo:pveh,patrimonio_neto:balances.reduce(function(x,b){return x+b.saldo},0)};
+var act=rows.filter(function(r){return r.grp==='Yes'});
+var gas=act.filter(function(r){return r.tipo==='Gastos'});
+var ing=act.filter(function(r){return r.tipo==='Ingreso'});
+var mkR=function(r){return{fecha:r.fs,ano:r.y,mes:r.m,dow:r.dow,tipo:r.tipo,categoria:r.cat,sub:r.sub,desc:r.desc,importe:r.amt,cuenta:r.acct}};
+var rawGastos=gas.map(mkR),rawIngresos=ing.map(mkR);
+var rawAll=rows.filter(function(r){return HIDE.indexOf(r.acct)<0}).map(mkR);
+var mk=function(r){return r.y+'-'+(r.m<10?'0':'')+r.m};
+var mG={},mI={};
+gas.forEach(function(r){var k=mk(r);mG[k]=(mG[k]||0)+r.amt});
+ing.forEach(function(r){var k=mk(r);mI[k]=(mI[k]||0)+r.amt});
+var ap=Object.keys(mG).concat(Object.keys(mI)).filter(function(v,i,a){return a.indexOf(v)===i}).sort();
+var monthly=ap.map(function(p){var g=mG[p]||0,i=mI[p]||0,a=i-g;var parts=p.split('-');return{Ano:parseInt(parts[0]),Mes:parseInt(parts[1]),Periodo:p,Gastos:g,Ingresos:i,Ahorro:a,TasaAhorro:i>0?Math.round(a/i*1000)/10:0}});
+var ca={};gas.forEach(function(r){var k=r.y+'|'+r.m+'|'+r.cat;ca[k]=(ca[k]||0)+r.amt});
+var catDetail=Object.keys(ca).map(function(k){var p=k.split('|');return{Ano:+p[0],Mes:+p[1],Cat:p[2],Importe:ca[k]}});
+var pa={};gas.forEach(function(r){var k=r.y+'|'+r.m+'|'+r.acct;pa[k]=(pa[k]||0)+r.amt});
+var payDetail=Object.keys(pa).map(function(k){var p=k.split('|');return{Ano:+p[0],Mes:+p[1],Cuentas:p[2],Importe:pa[k]}});
+var ia={};ing.forEach(function(r){var k=r.y+'|'+r.m+'|'+r.cat;ia[k]=(ia[k]||0)+r.amt});
+var incDetail=Object.keys(ia).map(function(k){var p=k.split('|');return{Ano:+p[0],Mes:+p[1],Cat:p[2],Importe:ia[k]}});
+var da={};gas.forEach(function(r){var k=r.y+'|'+r.m+'|'+r.dow;da[k]=(da[k]||0)+r.amt});
+var dowDetail=Object.keys(da).map(function(k){var p=k.split('|');return{Ano:+p[0],Mes:+p[1],Dia:+p[2],Importe:da[k]}});
+var txAll=act.sort(function(a,b){return b.fecha-a.fecha}).slice(0,800).map(function(r){return{Fecha:r.fs,Tipo:r.tipo,Cat:r.cat,Sub:r.sub,Desc:r.desc,Amt:r.amt,Acct:r.acct}});
+var years=[];gas.forEach(function(r){if(years.indexOf(r.y)<0)years.push(r.y)});years.sort();
+ST={monthly:monthly,catDetail:catDetail,payDetail:payDetail,incDetail:incDetail,dowDetail:dowDetail,txAll:txAll,balances:balances,summary:summary,years:years,rawGastos:rawGastos,rawIngresos:rawIngresos,rawAll:rawAll};
+try{localStorage.setItem('dd8',JSON.stringify(ST))}catch(e){}
+return true;
+}catch(e){console.error(e);alert('Error: '+e.message);return false;}
+}
+
+function handleFile(f){if(!f)return;var msg=document.getElementById('uploadMsg');var r=new FileReader();r.onload=function(e){try{var wb=XLSX.read(new Uint8Array(e.target.result),{type:'array',cellDates:true});if(processExcel(wb)){normalizeMercadoPago(); document.getElementById('LS').style.display='none';document.getElementById('MA').style.display='block';initF();applyFilters();renderAccounts();renderPatrimony();renderIntel();if(msg){msg.className='upload-msg ok';msg.textContent='OK '+f.name;msg.style.display='inline';setTimeout(function(){msg.style.display='none'},4000)}}}catch(err){alert(err.message)}};r.readAsArrayBuffer(f)}
+document.getElementById('landingFile').addEventListener('change',function(e){handleFile(e.target.files[0])});
+document.getElementById('fileInput').addEventListener('change',function(e){handleFile(e.target.files[0])});
+['dragenter','dragover'].forEach(function(ev){document.body.addEventListener(ev,function(e){e.preventDefault();document.getElementById('dropOverlay').classList.add('show')})});
+['dragleave','drop'].forEach(function(ev){document.body.addEventListener(ev,function(e){e.preventDefault();document.getElementById('dropOverlay').classList.remove('show')})});
+document.body.addEventListener('drop',function(e){e.preventDefault();var f=e.dataTransfer.files[0];if(f&&(f.name.endsWith('.xlsx')||f.name.endsWith('.xls')))handleFile(f)});
+
+function initF(){var c=document.getElementById('yearChecks');c.innerHTML='';ST.years.forEach(function(y){var id='yr_'+y;var ch=document.createElement('input');ch.type='checkbox';ch.id=id;ch.value=y;ch.className='yr-chk';ch.checked=true;ch.addEventListener('change',function(){applyFilters()});var lb=document.createElement('label');lb.htmlFor=id;lb.className='yr-lbl';lb.textContent=y;c.appendChild(ch);c.appendChild(lb)});var ms=document.getElementById('fM');ms.innerHTML='<option value="all">Todos</option>';MN.forEach(function(m,i){var o=document.createElement('option');o.value=i+1;o.textContent=m;ms.appendChild(o)})}
+function switchTab(n,el){document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active')});document.querySelectorAll('.tab-content').forEach(function(t){t.classList.remove('active')});el.classList.add('active');document.getElementById('tab-'+n).classList.add('active');if(n==='cuentas'){renderAccounts();renderAccountCharts()}if(n==='patrimonio'){renderPatrimony();renderPatrimonyCharts()}if(n==='intel')renderIntel();if(n==='gastos')applyFilters()}
+function getF(){var yrs=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){yrs.push(+c.value)});var m=document.getElementById('fM').value;return{years:yrs,month:m==='all'?null:+m}}
+function fl(d,f){return d.filter(function(x){if(f.years.length>0&&f.years.indexOf(x.Ano)<0)return false;if(f.month&&x.Mes!==f.month)return false;return true})}
+function resetF(){document.querySelectorAll('.yr-chk').forEach(function(c){c.checked=true});document.getElementById('fM').value='all';applyFilters()}
+function lr(ys){var n=ys.length;if(n<2)return{slope:0,predict:function(){return ys[0]||0}};var sx=0,sy=0,sxy=0,sxx=0;for(var i=0;i<n;i++){sx+=i;sy+=ys[i];sxy+=i*ys[i];sxx+=i*i}var sl=(n*sxy-sx*sy)/(n*sxx-sx*sx);var ic=(sy-sl*sx)/n;return{slope:sl,predict:function(x){return sl*x+ic}}}
+function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.length>0&&f.years.indexOf(r.ano)<0)return false;if(f&&f.month&&r.mes!==f.month)return false;return true}).sort(function(a,b){return b.fecha>a.fecha?1:-1})}
+function openDrill(title,rows){var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent=rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#4ECDC4':'#FF6B6B';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');document.getElementById('drillModal').classList.add('show')}
+function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
+document.getElementById('drillModal').addEventListener('click',function(e){if(e.target===document.getElementById('drillModal'))closeDrill()});
+
+function applyFilters(){var f=getF();var mD=fl(ST.monthly,f),cD=fl(ST.catDetail,f),pD=fl(ST.payDetail,f),iD=fl(ST.incDetail,f),dD=fl(ST.dowDetail,f);var txF=ST.txAll.filter(function(d){var dt=new Date(d.Fecha);if(f.years.length>0&&f.years.indexOf(dt.getFullYear())<0)return false;if(f.month&&(dt.getMonth()+1)!==f.month)return false;return true});rKPIs(mD);rTrend(f);rPie(cD);rBar(cD,f);rSav(mD);rPay(pD,f);rDow(dD,f);rInc(iD,f);rGM(mD,f);rTx(txF)}
+
+function rKPIs(m){var tI=0,tG=0;m.forEach(function(d){tI+=d.Ingresos;tG+=d.Gastos});var tA=tI-tG,ta=tI>0?(tA/tI*100):0,n=m.length||1,pG=tG/n;document.getElementById('kC').innerHTML=[{i:'&#128176;',l:'Ingresos',v:fmt(tI),c:'g'},{i:'&#128184;',l:'Gastos',v:fmt(tG),c:'r'},{i:'&#127974;',l:'Ahorro',v:fmt(tA),c:'b'},{i:'&#128200;',l:'Tasa',v:ta.toFixed(1)+'%',c:'y'},{i:'&#128202;',l:'Gasto/Mes',v:fmt(pG),c:'p'},{i:'&#128181;',l:'Disponible',v:fmt(ST.summary.disponible||0),c:'cy'}].map(function(x){return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div><div class="lb">'+x.l+'</div><div class="vl">'+x.v+'</div></div>'}).join('')}
+
+function rTrend(f){var all=ST.monthly.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var disp=(f.years.length<ST.years.length||f.month)?fl(ST.monthly,f).sort(function(a,b){return a.Periodo>b.Periodo?1:-1}):all;var xL=disp.map(function(d){return mL(d.Periodo)});var tr=[{x:xL,y:disp.map(function(d){return d.Ingresos}),name:'Ingresos',type:'scatter',mode:'lines+markers',line:{color:'#4ECDC4',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(78,205,196,.08)'},{x:xL,y:disp.map(function(d){return d.Gastos}),name:'Gastos',type:'scatter',mode:'lines+markers',line:{color:'#FF6B6B',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(255,107,107,.08)'}];if(f.years.length===ST.years.length&&!f.month&&all.length>=6){var l6=all.slice(-6);var rG=lr(l6.map(function(d){return d.Gastos})),rI=lr(l6.map(function(d){return d.Ingresos}));var lP=all[all.length-1];var pP=[mL(lP.Periodo)],pG=[lP.Gastos],pI=[lP.Ingresos];for(var i=1;i<=6;i++){var nm=lP.Mes+i,ny=lP.Ano;while(nm>12){nm-=12;ny++}pP.push(MN[nm-1]+'-'+(ny+'').slice(2));pG.push(Math.max(0,rG.predict(5+i)));pI.push(Math.max(0,rI.predict(5+i)))}tr.push({x:pP,y:pI,name:'Proy.Ing',type:'scatter',mode:'lines',line:{color:'#4ECDC4',width:2,dash:'dot'}},{x:pP,y:pG,name:'Proy.Gas',type:'scatter',mode:'lines',line:{color:'#FF6B6B',width:2,dash:'dot'}})}Plotly.newPlot('cTrend',tr,Object.assign({},LB,{height:340,legend:{x:0,y:1.15,orientation:'h'},xaxis:{gridcolor:'#1f1f3a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$',separatethousands:true}}),{responsive:true,displayModeBar:false})}
+
+function rPie(c){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);Plotly.newPlot('cPie',[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.45,marker:{colors:CL},textinfo:'percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>%{value:$,.0f}<br>%{percent}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:true,legend:{font:{size:9},x:1,y:.5}}),{responsive:true,displayModeBar:false})}
+
+function rBar(c,f){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cBar');Plotly.purge(el);Plotly.newPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,10).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9},hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(d){var cat=d.points[0].y;openDrill('Gastos: '+cat,filtRaw(ST.rawGastos,f).filter(function(r){return r.categoria===cat}))})})}
+
+function rPay(p,f){var a={};p.forEach(function(d){a[d.Cuentas]=(a[d.Cuentas]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,8);var el=document.getElementById('cPay');Plotly.purge(el);Plotly.newPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,8).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9}}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(d){openDrill('Cuenta: '+d.points[0].y,filtRaw(ST.rawGastos,f).filter(function(r){return r.cuenta===d.points[0].y}))})})}
+
+function rDow(d,f){var tot=[0,0,0,0,0,0,0],cnt=[0,0,0,0,0,0,0];d.forEach(function(x){tot[x.Dia]+=x.Importe;cnt[x.Dia]++});var avg=tot.map(function(t,i){return cnt[i]>0?t/cnt[i]:0});var yrs=[];d.forEach(function(x){if(yrs.indexOf(x.Ano)<0)yrs.push(x.Ano)});yrs.sort();var tr=[];yrs.forEach(function(y,yi){var yT=[0,0,0,0,0,0,0];d.filter(function(x){return x.Ano===y}).forEach(function(x){yT[x.Dia]+=x.Importe});tr.push({x:DIAS,y:yT,type:'bar',name:''+y,marker:{color:CL[yi%CL.length],opacity:.7}})});tr.push({x:DIAS,y:avg,type:'scatter',mode:'lines+markers',name:'Prom',line:{color:'#FFEAA7',width:3},marker:{size:8,symbol:'diamond'}});var el=document.getElementById('cDow');Plotly.purge(el);Plotly.newPlot(el,tr,Object.assign({},LB,{height:340,barmode:'group',xaxis:{gridcolor:'#1f1f3a'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){var di=DIAS.indexOf(ev.points[0].x);if(di>=0)openDrill(ev.points[0].x,filtRaw(ST.rawGastos,f).filter(function(r){return r.dow===di}))})})}
+
+function rInc(i,f){var a={};i.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]});var el=document.getElementById('cInc');Plotly.purge(el);Plotly.newPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.4,marker:{colors:['#4ECDC4','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3','#54A0FF']},textinfo:'label+percent',textfont:{color:'#fff',size:9},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){openDrill('Ingresos: '+ev.points[0].label,filtRaw(ST.rawIngresos,f).filter(function(r){return r.categoria===ev.points[0].label}))})})}
+
+function rGM(m,f){var s=m.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var g=s.map(function(d){return d.Gastos});var rg=lr(g);var tL=g.map(function(_,i){return rg.predict(i)});var avg=g.reduce(function(a,b){return a+b},0)/(g.length||1);var xL=s.map(function(d){return mL(d.Periodo)});var el=document.getElementById('cGastoMes');Plotly.purge(el);Plotly.newPlot(el,[{x:xL,y:g,type:'bar',marker:{color:g.map(function(v){return v>avg?'#FF6B6B':'#45B7D1'})},name:'Gasto',hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom: '+fmt(avg)},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){var parts=ev.points[0].x.split('-');var mi=MN.indexOf(parts[0])+1;var fy=2000+parseInt(parts[1]);openDrill(ev.points[0].x,filtRaw(ST.rawGastos,{years:[],month:null}).filter(function(r){return r.ano===fy&&r.mes===mi}))})})}
+
+function rSav(m){var s=m.filter(function(d){return d.Ingresos>0}).sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var avg=s.reduce(function(x,d){return x+d.TasaAhorro},0)/(s.length||1);var rg=lr(s.map(function(d){return d.TasaAhorro}));var tL=s.map(function(_,i){return rg.predict(i)});var xL=s.map(function(d){return mL(d.Periodo)});Plotly.newPlot('cSav',[{x:xL,y:s.map(function(d){return d.TasaAhorro}),type:'bar',marker:{color:s.map(function(d){return d.TasaAhorro>=0?'#4ECDC4':'#FF6B6B'})},name:'Tasa'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom:'+avg.toFixed(1)+'%'},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#1f1f3a',ticksuffix:'%'},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false})}
+
+function rTx(tx){var cc={'Comida':'#FF9FF3','Herramientas':'#F8B739','Casa':'#45B7D1','Transporte':'#96CEB4','Gim':'#4ECDC4','Entretenimiento':'#DDA0DD','Familia':'#FF6B6B','Salario':'#4ECDC4','Bono':'#96CEB4','Casa Villanorte':'#82CCDD','Inversiones':'#EAB543','Budget mensual':'#FC427B','Impuestos':'#BDC581'};var gas=tx.filter(function(d){return d.Tipo==='Gastos'}),ing=tx.filter(function(d){return d.Tipo==='Ingreso'}),trI=tx.filter(function(d){return d.Tipo==='Dinero ingresado'}),trO=tx.filter(function(d){return d.Tipo==='Dinero gastado'});document.getElementById('cntG').textContent=gas.length;document.getElementById('cntI').textContent=ing.length;document.getElementById('cntTI').textContent=trI.length;document.getElementById('cntTO').textContent=trO.length;function r6(d,col){var c=cc[d.Cat]||'#888';return '<tr><td>'+d.Fecha+'</td><td><span class="tag" style="background:'+c+'33;color:'+c+'">'+d.Cat+'</span></td><td>'+(d.Sub||'--')+'</td><td>'+(d.Desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(d.Amt)+'</td><td>'+d.Acct+'</td></tr>'}function r5(d,col){return '<tr><td>'+d.Fecha+'</td><td>'+d.Cat+'</td><td>'+(d.Desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(d.Amt)+'</td><td>'+d.Acct+'</td></tr>'}document.getElementById('tbG').innerHTML=gas.slice(0,200).map(function(d){return r6(d,'#FF6B6B')}).join('');document.getElementById('tbI').innerHTML=ing.slice(0,200).map(function(d){return r6(d,'#4ECDC4')}).join('');document.getElementById('tbTI').innerHTML=trI.slice(0,200).map(function(d){return r5(d,'#45B7D1')}).join('');document.getElementById('tbTO').innerHTML=trO.slice(0,200).map(function(d){return r5(d,'#F8B739')}).join('')}
+
+
+function renderBudgetTracker(){
+  var g=ST.rawGastos;
+  var m=ST.monthly;
+  if(!g.length||!m.length) return;
+
+  var now=new Date();
+  var curM=now.getMonth()+1, curY=now.getFullYear();
+  var daysInMonth=new Date(curY,curM,0).getDate();
+  var dayOfMonth=now.getDate();
+  var daysLeft=daysInMonth-dayOfMonth;
+  var pctMonth=(dayOfMonth/daysInMonth*100);
+
+  // Get all unique periods for counting months
+  var rawP=[];g.forEach(function(r){var k=r.ano+'-'+(r.mes<10?'0':'')+r.mes;if(rawP.indexOf(k)<0)rawP.push(k)});
+  var nMonths=rawP.length||1;
+
+  // Category budgets = historical monthly average
+  var catTotal={},catCount={};
+  g.forEach(function(r){
+    catTotal[r.categoria]=(catTotal[r.categoria]||0)+r.importe;
+    if(!catCount[r.categoria]) catCount[r.categoria]=new Set();
+    catCount[r.categoria].add(r.ano+'-'+r.mes);
+  });
+
+  // Current month spending by category
+  var curCats={};
+  g.filter(function(r){return r.ano===curY&&r.mes===curM}).forEach(function(r){
+    curCats[r.categoria]=(curCats[r.categoria]||0)+r.importe;
+  });
+
+  // Build budget data per category
+  var budgetData=[];
+  Object.keys(catTotal).forEach(function(cat){
+    var budget=catTotal[cat]/nMonths;
+    var actual=curCats[cat]||0;
+    var projected=dayOfMonth>0?(actual/dayOfMonth*daysInMonth):0;
+    var pct=budget>0?(actual/budget*100):0;
+    var pctProj=budget>0?(projected/budget*100):0;
+    if(budget>100 && actual>0){ // Only show categories with meaningful budget
+      budgetData.push({cat:cat,budget:budget,actual:actual,projected:projected,pct:pct,pctProj:pctProj});
+    }
+  });
+  budgetData.sort(function(a,b){return b.pct-a.pct});
+
+  // Overall totals
+  var totalBudget=budgetData.reduce(function(s,d){return s+d.budget},0);
+  var totalActual=budgetData.reduce(function(s,d){return s+d.actual},0);
+  var totalProjected=budgetData.reduce(function(s,d){return s+d.projected},0);
+  var overallPct=totalBudget>0?(totalActual/totalBudget*100):0;
+  var overallProjPct=totalBudget>0?(totalProjected/totalBudget*100):0;
+
+  // Count statuses
+  var nGreen=budgetData.filter(function(d){return d.pct<=80}).length;
+  var nYellow=budgetData.filter(function(d){return d.pct>80&&d.pct<=110}).length;
+  var nRed=budgetData.filter(function(d){return d.pct>110}).length;
+
+  // KPIs
+  var overallCol=overallPct<=80?'#4ECDC4':overallPct<=100?'#FFEAA7':'#FF6B6B';
+  document.getElementById('budgetKPIs').innerHTML=[
+    {l:'Dia '+dayOfMonth+'/'+daysInMonth,v:pctMonth.toFixed(0)+'% del mes',c:'#45B7D1'},
+    {l:'Gastado',v:fmt(totalActual),c:overallCol},
+    {l:'Presupuesto',v:fmt(totalBudget),c:'#888'},
+    {l:'Proyeccion fin mes',v:fmt(totalProjected),c:totalProjected>totalBudget?'#FF6B6B':'#4ECDC4'},
+    {l:'En control',v:nGreen+' categorias',c:'#4ECDC4'},
+    {l:'Precaucion',v:nYellow+' categorias',c:'#FFEAA7'},
+    {l:'Excedidas',v:nRed+' categorias',c:'#FF6B6B'}
+  ].map(function(x){
+    return '<div style="background:#0f1123;border-radius:8px;padding:8px;text-align:center;border:1px solid #333"><div style="font-size:.6rem;color:#888;text-transform:uppercase">'+x.l+'</div><div style="font-size:.95rem;font-weight:700;color:'+x.c+';margin-top:2px">'+x.v+'</div></div>';
+  }).join('');
+
+  // Pace Gauge
+  var gaugeCol=overallProjPct<=90?'#4ECDC4':overallProjPct<=110?'#FFEAA7':'#FF6B6B';
+  var gaugeLabel=overallProjPct<=90?'Vas bien!':overallProjPct<=110?'Cuidado':'Excedido!';
+  Plotly.newPlot('paceChart',[{
+    type:'indicator',mode:'gauge+number',value:overallProjPct,
+    gauge:{axis:{range:[0,150],tickcolor:'#555',dtick:25},bar:{color:gaugeCol},
+      steps:[{range:[0,80],color:'#4ECDC422'},{range:[80,110],color:'#FFEAA722'},{range:[110,150],color:'#FF6B6B22'}],
+      threshold:{line:{color:'#fff',width:3},thickness:0.8,value:100}},
+    number:{font:{color:gaugeCol,size:28},suffix:'%'},
+    title:{text:'Proyeccion vs Presupuesto',font:{color:'#aaa',size:11}}
+  }],{paper_bgcolor:'transparent',font:{color:'#ccc'},height:180,margin:{t:40,b:0,l:20,r:20}},{responsive:true,displayModeBar:false});
+
+  // Summary text
+  document.getElementById('budgetSummary').innerHTML=
+    '<div style="font-size:.78rem;color:#ccc;line-height:2">'+
+    '<div style="font-size:1.1rem;font-weight:800;color:'+gaugeCol+';margin-bottom:8px">'+gaugeLabel+'</div>'+
+    'Llevas <b style="color:#FF6B6B">'+fmt(totalActual)+'</b> de <b>'+fmt(totalBudget)+'</b> de presupuesto<br>'+
+    'Al ritmo actual terminaras el mes en <b style="color:'+gaugeCol+'">'+fmt(totalProjected)+'</b><br>'+
+    'Te quedan <b style="color:#45B7D1">'+daysLeft+' dias</b> en el mes<br>'+
+    (totalProjected<=totalBudget?
+      '<span style="color:#4ECDC4">Puedes gastar hasta <b>'+fmt(Math.max(0,totalBudget-totalActual))+'</b> mas este mes</span>':
+      '<span style="color:#FF6B6B">Estas <b>'+fmt(totalProjected-totalBudget)+'</b> por encima del presupuesto proyectado</span>')+
+    '</div>';
+
+  // Category rows with progress bars
+  document.getElementById('budgetRows').innerHTML=budgetData.map(function(d){
+    var col=d.pct<=80?'#4ECDC4':d.pct<=110?'#FFEAA7':'#FF6B6B';
+    var barW=Math.min(100,d.pct);
+    var projW=Math.min(100,d.pctProj);
+    return '<div class="budget-row" onclick="openDrill(\''+d.cat+' (este mes)\',ST.rawGastos.filter(function(r){return r.categoria===\''+d.cat.replace(/'/g,"\\'")+'\'&&r.ano==='+curY+'&&r.mes==='+curM+'}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))">'+
+      '<div class="budget-cat">'+d.cat+'</div>'+
+      '<div class="budget-bar-wrap">'+
+      '<div class="budget-bar" style="width:'+barW+'%;background:'+col+';display:flex;align-items:center;justify-content:flex-end;padding-right:4px;font-size:.6rem;color:#0a0a1a;font-weight:700">'+(barW>15?fmt(d.actual):'')+'</div>'+
+        '<div class="budget-bar-proj" style="left:'+projW+'%"></div>'+
+      '</div>'+
+      '<div class="budget-val" style="color:'+col+'">'+fmt(d.actual)+'</div>'+
+      '<div class="budget-bud">'+fmt(d.budget)+'</div>'+
+      '<div class="budget-pct" style="background:'+col+'22;color:'+col+'">'+d.pct.toFixed(0)+'%</div>'+
+    '</div>';
+  }).join('');
+}
+
+
+
+
+// === INTELLIGENCE TAB ===
+function renderIntel(){
+var m=ST.monthly.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});
+var g=ST.rawGastos;if(!m.length)return;
+var tI=0,tG=0;m.forEach(function(d){tI+=d.Ingresos;tG+=d.Gastos});
+var savRate=tI>0?(tI-tG)/tI*100:0;
+var debtRatio=ST.summary.liquidez>0?Math.abs(ST.summary.deuda_tc)/ST.summary.liquidez*100:100;
+var nAccts=ST.balances.filter(function(b){return b.tipo==='Inversiones'&&b.saldo>0}).length;
+var s1=Math.min(savRate/0.75,100),s2=Math.max(0,100-debtRatio*2),s3=Math.min(nAccts/3*100,100);
+var consistency=m.filter(function(d){return d.TasaAhorro>20}).length/m.length*100;
+var score=Math.round(s1*0.35+s2*0.25+s3*0.15+consistency*0.25);
+var sCol=score>=80?'#4ECDC4':score>=60?'#FFEAA7':'#FF6B6B';
+var sLbl=score>=80?'Excelente':score>=60?'Buena':'Necesita atencion';
+Plotly.newPlot('gaugeScore',[{type:'indicator',mode:'gauge+number',value:score,gauge:{axis:{range:[0,100],tickcolor:'#555'},bar:{color:sCol},steps:[{range:[0,40],color:'#FF6B6B22'},{range:[40,70],color:'#FFEAA722'},{range:[70,100],color:'#4ECDC422'}]},number:{font:{color:sCol,size:34},suffix:'/100'},title:{text:sLbl,font:{color:sCol,size:13}}}],{paper_bgcolor:'transparent',font:{color:'#ccc'},height:190,margin:{t:35,b:0,l:25,r:25}},{responsive:true,displayModeBar:false});
+document.getElementById('scoreDetails').innerHTML=[{l:'Ahorro',v:savRate.toFixed(1)+'%',s:s1.toFixed(0)},{l:'Deuda',v:debtRatio.toFixed(1)+'%',s:s2.toFixed(0)},{l:'Diversif.',v:nAccts+' inst.',s:s3.toFixed(0)},{l:'Consist.',v:consistency.toFixed(0)+'%',s:consistency.toFixed(0)}].map(function(x){var c=parseInt(x.s)>=70?'#4ECDC4':'#FF6B6B';return '<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:.72rem;border-bottom:1px solid #1f1f3a"><span style="color:#aaa">'+x.l+'</span><span style="color:'+c+';font-weight:700">'+x.v+' ('+x.s+')</span></div>'}).join('');
+// KPIs
+var anomCount=findAnomalies(g).length;
+document.getElementById('kIntel').innerHTML=[{i:'&#9876;',l:'Score',v:score+'/100',c:score>=70?'g':'r'},{i:'&#128200;',l:'Ahorro',v:savRate.toFixed(1)+'%',c:'y'},{i:'&#9888;',l:'Anomalias',v:anomCount,c:anomCount>5?'r':'o'},{i:'&#128170;',l:'Consist.',v:consistency.toFixed(0)+'%',c:consistency>=70?'g':'y'}].map(function(x){return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div><div class="lb">'+x.l+'</div><div class="vl" style="font-size:1rem">'+x.v+'</div></div>'}).join('');
+// Insights
+var ins=[];
+var best=m.reduce(function(a,b){return b.TasaAhorro>a.TasaAhorro?b:a});
+var worst=m.filter(function(d){return d.Ingresos>0}).reduce(function(a,b){return b.TasaAhorro<a.TasaAhorro?b:a});
+ins.push({ic:'&#127942;',t:'Mejor: '+mL(best.Periodo),tx:best.TasaAhorro.toFixed(1)+'% ahorro ('+fmt(best.Ahorro)+')'});
+ins.push({ic:'&#128200;',t:'Retador: '+mL(worst.Periodo),tx:worst.TasaAhorro.toFixed(1)+'% ahorro. Gasto: '+fmt(worst.Gastos)});
+var wke=0,wkd=0;g.forEach(function(r){if(r.dow>=4)wke+=r.importe;else wkd+=r.importe});
+var wkP=wke/(wke+wkd)*100;
+ins.push({ic:wkP>45?'&#9888;':'&#9989;',t:'Finde: '+wkP.toFixed(1)+'%',tx:wkP>45?'Alto en fines de semana':'Controlado'});
+var goodM=m.filter(function(d){return d.TasaAhorro>50}).length;
+ins.push({ic:'&#128170;',t:goodM+'/'+m.length+' meses >50%',tx:Math.round(goodM/m.length*100)+'% consistencia'});
+document.getElementById('smartInsights').innerHTML=ins.map(function(i){return '<div class="ii"><div class="iic">'+i.ic+'</div><div class="iib"><div class="iit">'+i.t+'</div><div class="iitx">'+i.tx+'</div></div></div>'}).join('');
+
+// Heatmap with drill
+var cats=[];g.forEach(function(r){if(cats.indexOf(r.categoria)<0)cats.push(r.categoria)});
+var catTotals={};cats.forEach(function(c){catTotals[c]=g.filter(function(r){return r.categoria===c}).reduce(function(s,r){return s+r.importe},0)});
+var topCats=Object.keys(catTotals).map(function(k){return[k,catTotals[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,8).map(function(x){return x[0]});
+var rawP=[];g.forEach(function(r){var k=r.ano+'-'+(r.mes<10?'0':'')+r.mes;if(rawP.indexOf(k)<0)rawP.push(k)});rawP.sort();
+var periods=rawP.map(mL);
+var z=topCats.map(function(cat){return rawP.map(function(p){var parts=p.split('-');var y=+parts[0],mo=+parts[1];return g.filter(function(r){return r.categoria===cat&&r.ano===y&&r.mes===mo}).reduce(function(s,r){return s+r.importe},0)})});
+var hmEl=document.getElementById('heatmap');Plotly.purge(hmEl);
+Plotly.newPlot(hmEl,[{z:z,x:periods,y:topCats,type:'heatmap',colorscale:[[0,'#0f1123'],[0.3,'#16213e'],[0.6,'#F8B739'],[1,'#FF6B6B']],hovertemplate:'%{y}<br>%{x}: $%{z:,.0f}<extra></extra>'}],Object.assign({},LB,{height:280,yaxis:{automargin:true},xaxis:{tickangle:-45,tickfont:{size:8}}}),{responsive:true,displayModeBar:false}).then(function(){hmEl.on('plotly_click',function(ev){var cat=ev.points[0].y,pl=ev.points[0].x;var parts=pl.split('-');var mi=MN.indexOf(parts[0])+1,fy=2000+parseInt(parts[1]);openDrill(cat+' '+pl,g.filter(function(r){return r.categoria===cat&&r.ano===fy&&r.mes===mi}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))})});
+
+// Seasonality with drill
+var byMo=Array(12).fill(0),cntMo=Array(12).fill(0);
+m.forEach(function(d){byMo[d.Mes-1]+=d.Gastos;cntMo[d.Mes-1]++});
+var avgMo=byMo.map(function(t,i){return cntMo[i]>0?t/cntMo[i]:0});
+var totAvg=avgMo.reduce(function(a,b){return a+b},0)/12;
+var seEl=document.getElementById('seasonality');Plotly.purge(seEl);
+Plotly.newPlot(seEl,[{x:MN,y:avgMo,type:'bar',marker:{color:avgMo.map(function(v){return v>totAvg?'#FF6B6B':'#4ECDC4'})},hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:MN,y:MN.map(function(){return totAvg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2}}],Object.assign({},LB,{height:260,xaxis:{gridcolor:'#1f1f3a'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$'},showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){seEl.on('plotly_click',function(ev){var mi=MN.indexOf(ev.points[0].x)+1;openDrill('Todos '+ev.points[0].x,g.filter(function(r){return r.mes===mi}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))})});
+
+// 50/30/20 with proper drill-down functions
+var nR=g.filter(function(r){return NEEDS.indexOf(r.categoria)>=0});
+var wR=g.filter(function(r){return WANTS.indexOf(r.categoria)>=0});
+var oR=g.filter(function(r){return NEEDS.indexOf(r.categoria)<0&&WANTS.indexOf(r.categoria)<0});
+var nV=nR.reduce(function(s,r){return s+r.importe},0);
+var wV=wR.reduce(function(s,r){return s+r.importe},0);
+var oV=oR.reduce(function(s,r){return s+r.importe},0);
+var nP=tG>0?(nV/tG*100):0,wP=tG>0?(wV/tG*100):0,oP=tG>0?(oV/tG*100):0;
+// Store for drill-down
+window._ruleData={needs:nR,wants:wR,others:oR};
+var nCats=[];nR.forEach(function(r){if(nCats.indexOf(r.categoria)<0)nCats.push(r.categoria)});
+var wCats=[];wR.forEach(function(r){if(wCats.indexOf(r.categoria)<0)wCats.push(r.categoria)});
+var oCats=[];oR.forEach(function(r){if(oCats.indexOf(r.categoria)<0)oCats.push(r.categoria)});
+document.getElementById('ruleAnalysis').innerHTML=
+'<p style="font-size:.72rem;color:#888;margin-bottom:8px">% del gasto total</p>'+
+'<div class="rule-bar" onclick="openDrill(\'Necesidades\',window._ruleData.needs)"><div style="width:'+nP+'%;background:#4ECDC4">'+nP.toFixed(0)+'% Nec</div><div style="width:'+wP+'%;background:#FF9FF3">'+wP.toFixed(0)+'% Des</div><div style="width:'+Math.max(1,oP)+'%;background:#F8B739">'+oP.toFixed(0)+'%</div></div>'+
+'<div class="rule-bar" style="cursor:default;opacity:.5"><div style="width:50%;background:#4ECDC4">50%</div><div style="width:30%;background:#FF9FF3">30%</div><div style="width:20%;background:#F8B739">20%</div></div>'+
+'<div style="font-size:.72rem;color:#ccc;line-height:1.8;margin-top:6px">'+
+'<span style="cursor:pointer" onclick="openDrill(\'Necesidades\',window._ruleData.needs)">&#x1F7E2; <b>Necesidades:</b> '+fmt(nV)+' ('+nP.toFixed(1)+'%) '+(nP<=55?'OK':'Alto')+'<br><span style="color:#666;font-size:.65rem">'+nCats.join(', ')+'</span></span><br>'+
+'<span style="cursor:pointer" onclick="openDrill(\'Deseos\',window._ruleData.wants)">&#x1F7E3; <b>Deseos:</b> '+fmt(wV)+' ('+wP.toFixed(1)+'%) '+(wP<=35?'OK':'Alto')+'<br><span style="color:#666;font-size:.65rem">'+wCats.join(', ')+'</span></span><br>'+
+'<span style="cursor:pointer" onclick="openDrill(\'Otros\',window._ruleData.others)">&#x1F7E1; <b>Otros:</b> '+fmt(oV)+' ('+oP.toFixed(1)+'%)<br><span style="color:#666;font-size:.65rem">'+oCats.join(', ')+'</span></span></div>';
+
+// Category Trends with drill
+var top5=Object.keys(catTotals).map(function(k){return[k,catTotals[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5).map(function(x){return x[0]});
+var ctTr=[];top5.forEach(function(cat,ci){var catM=rawP.map(function(p){var parts=p.split('-');var y=+parts[0],mo=+parts[1];return g.filter(function(r){return r.categoria===cat&&r.ano===y&&r.mes===mo}).reduce(function(s,r){return s+r.importe},0)});ctTr.push({x:periods,y:catM,type:'scatter',mode:'lines',name:cat,line:{color:CL[ci],width:2}})});
+var ctEl=document.getElementById('catTrends');Plotly.purge(ctEl);
+Plotly.newPlot(ctEl,ctTr,Object.assign({},LB,{height:260,xaxis:{gridcolor:'#1f1f3a',tickangle:-45,tickfont:{size:8},type:'category'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$'},legend:{font:{size:8},x:0,y:1.2,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){ctEl.on('plotly_click',function(ev){var cat=ev.points[0].data.name;openDrill('Tendencia: '+cat,g.filter(function(r){return r.categoria===cat}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))})});
+
+// Anomalies (compact)
+var anoms=findAnomalies(g);
+document.getElementById('anomalies').innerHTML=anoms.length?anoms.slice(0,10).map(function(a){return '<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #1f1f3a;font-size:.73rem"><span style="color:#ccc">'+a.fecha.slice(5)+' <b>'+a.categoria+'</b></span><span style="color:#FF6B6B;font-weight:700">'+fmt(a.importe)+'</span><span style="color:#F8B739;font-size:.68rem">'+a.mult.toFixed(1)+'x prom</span></div>'}).join(''):'<p style="color:#4ECDC4;font-size:.78rem">Sin anomalias</p>';
+
+// Terreno - simple progress + key info
+var infoM=SALARY*INFON_PCT;
+var monthlyRate=TERRENO_CAT/12;
+var bal=TERRENO_DEBT,mos=0;
+while(bal>0&&mos<600){var interest=bal*monthlyRate;var principal=Math.max(0,infoM-interest);bal=Math.max(0,bal-principal);mos++}
+var paidPct=0;var terrB=ST.balances.find(function(b){return b.cuenta==='Terreno Villa Norte'});
+if(terrB)paidPct=(terrB.saldo/TERRENO_DEBT*100);
+document.getElementById('terrenoProj').innerHTML=
+'<div style="font-size:.75rem;color:#ccc;line-height:2">'+
+'<b>Deuda:</b> '+fmt(TERRENO_DEBT)+' | <b>CAT:</b> 8.5%<br>'+
+'<b>Infonavit:</b> '+fmt(infoM)+'/mes (5% de '+fmt(SALARY)+')<br>'+
+'<div class="mini-bar" style="height:16px;margin:8px 0;border-radius:8px"><div style="width:'+Math.min(100,paidPct)+'%;background:linear-gradient(90deg,#4ECDC4,#45B7D1);border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:.65rem;color:#0a0a1a;font-weight:700">'+paidPct.toFixed(1)+'%</div></div>'+
+'<b style="color:#F8B739">~'+mos+' meses ('+(mos/12).toFixed(1)+' anios) solo con Infonavit</b><br>'+
+'<span style="color:#888;font-size:.68rem">Pagos extras aceleran significativamente</span></div>';
+
+// Patrimonio Futuro
+var avgSav=m.slice(-6).reduce(function(s,d){return s+d.Ahorro},0)/Math.min(6,m.length);
+var cNet=ST.summary.patrimonio_neto;
+document.getElementById('futureProj').innerHTML=
+'<p style="font-size:.72rem;color:#888;margin-bottom:8px">Ahorro prom: '+fmt(avgSav)+'/mes</p>'+
+[{y:1,v:cNet+avgSav*12},{y:3,v:cNet+avgSav*36},{y:5,v:cNet+avgSav*60},{y:10,v:cNet+avgSav*120}].map(function(p){return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #1f1f3a;font-size:.78rem"><span style="color:#aaa">En '+p.y+' anio'+(p.y>1?'s':'')+'</span><span style="color:#4ECDC4;font-weight:700">'+fmt(p.v)+'</span></div>'}).join('')+
+'<div style="font-size:.65rem;color:#666;margin-top:4px">Sin rendimientos ni inflacion</div>';
+
+// Month vs same month last year (bar chart)
+var now=new Date(),curM=now.getMonth()+1,curY=now.getFullYear();
+var thisM=g.filter(function(r){return r.ano===curY&&r.mes===curM});
+var lastM=g.filter(function(r){return r.ano===curY-1&&r.mes===curM});
+var thisT=thisM.reduce(function(s,r){return s+r.importe},0);
+var lastT=lastM.reduce(function(s,r){return s+r.importe},0);
+var diff=lastT>0?((thisT-lastT)/lastT*100):0;
+var mvEl=document.getElementById('monthVsMonth');Plotly.purge(mvEl);
+Plotly.newPlot(mvEl,[{x:[MN[curM-1]+' '+(curY-1),MN[curM-1]+' '+curY],y:[lastT,thisT],type:'bar',marker:{color:['#45B7D1','#FF6B6B']},text:[fmt(lastT),fmt(thisT)],textposition:'outside',textfont:{color:'#ccc',size:11}}],Object.assign({},LB,{height:220,xaxis:{gridcolor:'#1f1f3a'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$'}}),{responsive:true,displayModeBar:false});
+
+// Gastos hormiga
+var antCats={};g.filter(function(r){return r.importe<=150}).forEach(function(r){if(!antCats[r.categoria])antCats[r.categoria]={total:0,count:0};antCats[r.categoria].total+=r.importe;antCats[r.categoria].count++});
+var antSorted=Object.keys(antCats).map(function(k){return[k,antCats[k]]}).sort(function(a,b){return b[1].total-a[1].total}).slice(0,5);
+var antTotal=Object.keys(antCats).reduce(function(s,k){return s+antCats[k].total},0);
+document.getElementById('antExpenses').innerHTML=
+'<div style="color:#F8B739;font-weight:700;font-size:1rem;margin-bottom:6px">Total: '+fmt(antTotal)+'</div>'+
+antSorted.map(function(x){return '<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #1f1f3a;font-size:.73rem"><span style="color:#ccc">'+x[0]+' ('+x[1].count+')</span><span style="color:#FF9FF3;font-weight:700">'+fmt(x[1].total)+'</span></div>'}).join('');
+
+// Alerts
+var catAvgAll={};var nMo=rawP.length||1;
+Object.keys(catTotals).forEach(function(k){catAvgAll[k]=catTotals[k]/nMo});
+var thisMCats={};thisM.forEach(function(r){thisMCats[r.categoria]=(thisMCats[r.categoria]||0)+r.importe});
+var alerts=Object.keys(thisMCats).filter(function(cat){return catAvgAll[cat]&&thisMCats[cat]>catAvgAll[cat]*1.5&&thisMCats[cat]>500}).sort(function(a,b){return thisMCats[b]-thisMCats[a]});
+document.getElementById('monthAlerts').innerHTML=alerts.length?alerts.map(function(cat){var val=thisMCats[cat],avg=catAvgAll[cat];return '<div style="padding:6px 0;border-bottom:1px solid #1f1f3a;font-size:.73rem"><b style="color:#FF6B6B">'+cat+'</b>: '+fmt(val)+' <span style="color:#888">(prom: '+fmt(avg)+' = '+(val/avg*100).toFixed(0)+'%)</span></div>'}).join(''):'<p style="color:#4ECDC4;font-size:.78rem">Todo normal este mes</p>';
+
+// Savings Streak
+var sorted=m.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});
+var streak=0,maxStreak=0,curStreak=0;
+sorted.forEach(function(d){if(d.TasaAhorro>50){curStreak++;if(curStreak>maxStreak)maxStreak=curStreak}else{curStreak=0}});
+streak=curStreak;
+document.getElementById('savStreak').innerHTML=
+'<div style="font-size:2rem;text-align:center;color:#4ECDC4;font-weight:800;margin:10px 0">'+streak+'</div>'+
+'<div style="text-align:center;font-size:.75rem;color:#888">meses consecutivos >50% ahorro</div>'+
+'<div style="text-align:center;font-size:.72rem;color:#FFEAA7;margin-top:6px">Record: '+maxStreak+' meses</div>';
+
+// Budget vs Actual (mini bars for top categories this month)
+var top6=Object.keys(catTotals).map(function(k){return[k,catTotals[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,6).map(function(x){return x[0]});
+document.getElementById('budgetVsActual').innerHTML=top6.map(function(cat){
+var avg=catAvgAll[cat]||1;var actual=thisMCats[cat]||0;var pct=Math.min(200,(actual/avg*100));
+var col=pct>150?'#FF6B6B':pct>100?'#F8B739':'#4ECDC4';
+return '<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:.7rem"><span style="color:#ccc">'+cat+'</span><span style="color:'+col+';font-weight:700">'+fmt(actual)+' / '+fmt(avg)+'</span></div><div class="mini-bar"><div style="width:'+Math.min(100,pct/2)+'%;background:'+col+'"></div></div></div>'
+}).join('');
+renderBudgetTracker();
+}
+
+function findAnomalies(g){var ca={},cc={};g.forEach(function(r){ca[r.categoria]=(ca[r.categoria]||0)+r.importe;cc[r.categoria]=(cc[r.categoria]||0)+1});Object.keys(ca).forEach(function(k){ca[k]/=cc[k]});return g.filter(function(r){return ca[r.categoria]>0&&r.importe>ca[r.categoria]*3&&r.importe>500}).map(function(r){return{fecha:r.fecha,categoria:r.categoria,desc:r.desc,importe:r.importe,avg:ca[r.categoria],mult:r.importe/ca[r.categoria],tipo:r.tipo,cuenta:r.cuenta,sub:r.sub}}).sort(function(a,b){return b.mult-a.mult})}
+
+// === ACCOUNTS ===
+function renderAccounts(){var sm=ST.summary;document.getElementById('kA').innerHTML=[{i:'&#128181;',l:'Disponible',v:fmt(sm.disponible||0),c:'g'},{i:'&#127974;',l:'Liquidez',v:fmt(sm.liquidez||0),c:'cy'},{i:'&#128179;',l:'Deuda TC',v:fmt(sm.deuda_tc||0),c:'r'},{i:'&#128200;',l:'Inversiones',v:fmt(sm.inversiones||0),c:'b'},{i:'&#127891;',l:'Educativa',v:fmt(sm.inv_educativa||0),c:'p'},{i:'&#127968;',l:'Inmuebles',v:fmt(sm.patrimonio_inmueble||0),c:'y'},{i:'&#128663;',l:'Vehiculo',v:fmt(sm.patrimonio_vehiculo||0),c:'o'},{i:'&#128176;',l:'Patrimonio',v:fmt(sm.patrimonio_neto||0),c:'g'}].map(function(x){return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div><div class="lb">'+x.l+'</div><div class="vl">'+x.v+'</div></div>'}).join('');var ti={'Liquidez':{ic:'&#128181;',nt:'Disponible'},'Tarjeta Cr\u00e9dito':{ic:'&#128179;',nt:'Negativo=deuda'},'Inversiones':{ic:'&#128200;',nt:'Financieras'},'Inversi\u00f3n Educativa':{ic:'&#127891;',nt:'No liquidable'},'Patrimonio Inmueble':{ic:'&#127968;',nt:'Casa+Terreno'},'Patrimonio Veh\u00edculo':{ic:'&#128663;',nt:'Hilux'},'Otro':{ic:'&#128193;',nt:''}};var order=['Liquidez','Tarjeta Cr\u00e9dito','Inversiones','Inversi\u00f3n Educativa','Patrimonio Inmueble','Patrimonio Veh\u00edculo','Otro'];var h='';order.forEach(function(tipo){var ctas=ST.balances.filter(function(b){return b.tipo===tipo&&Math.abs(b.saldo)>1});if(!ctas.length)return;var tot=ctas.reduce(function(s,b){return s+b.saldo},0);var inf=ti[tipo]||{ic:'&#128193;',nt:''};h+='<div class="agrp"><h3>'+inf.ic+' '+tipo+'</h3><div class="note">'+inf.nt+'</div>';ctas.sort(function(a,b){return b.saldo-a.saldo}).forEach(function(c){h+='<div class="arow"><span class="aname">'+c.cuenta+'</span><span class="abal '+(c.saldo>0?'pos':'neg')+'">'+fmt(c.saldo)+'</span></div>'});h+='<div class="atot"><span class="tl">SUBTOTAL</span><span class="tv">'+fmt(tot)+'</span></div></div>'});document.getElementById('aG').innerHTML=h}
+function renderAccountCharts(){var liq=ST.balances.filter(function(b){return b.tipo==='Liquidez'&&b.saldo>0});if(liq.length){var el=document.getElementById('cLiq');Plotly.purge(el);Plotly.newPlot(el,[{labels:liq.map(function(b){return b.cuenta}),values:liq.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:CL},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){openDrill(ev.points[0].label,ST.rawAll.filter(function(r){return r.cuenta===ev.points[0].label}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))})})}var inv=ST.balances.filter(function(b){return b.tipo==='Inversiones'&&b.saldo>0});if(inv.length){var el2=document.getElementById('cInv');Plotly.purge(el2);Plotly.newPlot(el2,[{labels:inv.map(function(b){return b.cuenta}),values:inv.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:['#F8B739','#54A0FF','#5F27CD']},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el2.on('plotly_click',function(ev){openDrill(ev.points[0].label,ST.rawAll.filter(function(r){return r.cuenta===ev.points[0].label}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))})})}}
+
+// === PATRIMONY ===
+function renderPatrimony(){var sm=ST.summary;var ter=ST.balances.find(function(b){return b.cuenta==='Terreno Villa Norte'});var cas=ST.balances.find(function(b){return b.cuenta==='Casa Villanorte'});document.getElementById('pCards').innerHTML=[{i:'&#127968;',l:'Casa',v:cas?cas.saldo:0,c:'#4ECDC4',n:'PAGADA'},{i:'&#127795;',l:'Terreno',v:ter?ter.saldo:0,c:'#45B7D1',n:'Pagando'},{i:'&#128663;',l:'Hilux',v:sm.patrimonio_vehiculo||0,c:'#96CEB4',n:''},{i:'&#128200;',l:'Inversiones',v:sm.inversiones||0,c:'#FFEAA7',n:''},{i:'&#127891;',l:'Maestria',v:sm.inv_educativa||0,c:'#DDA0DD',n:'No liquidable'},{i:'&#128181;',l:'Liquidez',v:sm.disponible||0,c:'#FF9FF3',n:''},{i:'&#128176;',l:'TOTAL',v:sm.patrimonio_neto||0,c:'#4ECDC4',n:''}].map(function(x){return '<div class="pc"><div class="pi">'+x.i+'</div><div class="pl">'+x.l+'</div><div class="pv" style="color:'+x.c+'">'+fmt(x.v)+'</div><div class="pn">'+x.n+'</div></div>'}).join('')}
+function renderPatrimonyCharts(){var sm=ST.summary;var ter=ST.balances.find(function(b){return b.cuenta==='Terreno Villa Norte'});var cas=ST.balances.find(function(b){return b.cuenta==='Casa Villanorte'});var el=document.getElementById('cPat');Plotly.purge(el);Plotly.newPlot(el,[{labels:['Casa','Terreno','Hilux','Inversiones','Maestria','Liquidez'],values:[cas?cas.saldo:0,ter?ter.saldo:0,sm.patrimonio_vehiculo||0,sm.inversiones||0,sm.inv_educativa||0,Math.max(0,sm.disponible||0)],type:'pie',hole:.45,marker:{colors:['#4ECDC4','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3']},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<br>%{percent}<extra></extra>'}],Object.assign({},LB,{height:380,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){var lb=ev.points[0].label;var mp={'Casa':'Casa Villanorte','Terreno':'Terreno Villa Norte','Hilux':'Hilux'};var rows;if(mp[lb]){rows=ST.rawAll.filter(function(r){return r.cuenta===mp[lb]})}else if(lb==='Inversiones'){rows=ST.rawAll.filter(function(r){return['GBM','Cetes Bonos','Afore'].indexOf(r.cuenta)>=0})}else if(lb==='Maestria'){rows=ST.rawAll.filter(function(r){return r.cuenta.indexOf('maestr')>=0})}else{var la=ST.balances.filter(function(b){return b.tipo==='Liquidez'}).map(function(b){return b.cuenta});rows=ST.rawAll.filter(function(r){return la.indexOf(r.cuenta)>=0})}openDrill('Patrimonio: '+lb,rows.sort(function(a,b){return b.fecha>a.fecha?1:-1}))})});var act=ST.balances.filter(function(b){return b.saldo>0}).sort(function(a,b){return b.saldo-a.saldo});var pas=ST.balances.filter(function(b){return b.saldo<0}).sort(function(a,b){return a.saldo-b.saldo});var tA=act.reduce(function(s,b){return s+b.saldo},0);var tP=Math.abs(pas.reduce(function(s,b){return s+b.saldo},0));var aC=['#4ECDC4','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3','#54A0FF','#01A3A4','#BDC581','#9AECDB','#EAB543','#82CCDD'];var pC=['#FF6B6B','#FC427B','#FD7272'];var tr=[];act.forEach(function(b,i){tr.push({y:['Activos'],x:[b.saldo],type:'bar',orientation:'h',name:b.cuenta+':'+fmt(b.saldo),marker:{color:aC[i%aC.length]},hovertemplate:b.cuenta+'<br>$%{x:,.0f}<extra></extra>',textposition:'none'})});pas.forEach(function(b,i){tr.push({y:['Pasivos'],x:[Math.abs(b.saldo)],type:'bar',orientation:'h',name:b.cuenta+':'+fmt(Math.abs(b.saldo)),marker:{color:pC[i%pC.length]},hovertemplate:b.cuenta+'<br>$%{x:,.0f}<extra></extra>',textposition:'none'})});tr.push({y:['Neto'],x:[tA-tP],type:'bar',orientation:'h',name:'Neto:'+fmt(tA-tP),marker:{color:'#FFEAA7'},text:[fmt(tA-tP)],textposition:'outside',textfont:{color:'#FFEAA7',size:12}});Plotly.newPlot('cAP',tr,Object.assign({},LB,{height:380,barmode:'stack',xaxis:{gridcolor:'#1f1f3a',tickprefix:'$',separatethousands:true},yaxis:{automargin:true},legend:{font:{size:7,color:'#ccc'},x:0,y:-0.3,orientation:'h'},annotations:[{x:tA,y:'Activos',text:fmt(tA),showarrow:false,font:{color:'#4ECDC4',size:10},xanchor:'left',xshift:8},{x:tP,y:'Pasivos',text:fmt(tP),showarrow:false,font:{color:'#FF6B6B',size:10},xanchor:'left',xshift:8}],margin:Object.assign({},LB.margin,{b:110})}),{responsive:true,displayModeBar:false})}
+
+// Startup
+(function(){try{var d=localStorage.getItem('dd8');if(d){ST=JSON.parse(d); normalizeMercadoPago(); if(ST.monthly&&ST.monthly.length>0){document.getElementById('LS').style.display='none';document.getElementById('MA').style.display='block';initF();applyFilters();renderAccounts();renderPatrimony();renderIntel()}}}catch(e){console.log('No saved data')}})();
+
+/* PATCH Dashboar* v4.3: pestaña de Ingresos y Merca*o Pago como Tarjeta de Crédito */
+
+
+// ---------- Clasificación robusta de cuentas ----------
+function normalizarNombreCuenta(v){
+  return (v || '')
+    .toString()
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g,'');
+}
+
+function tipoCuentaDashboard(cuenta){
+  var n = normalizarNombreCuenta(cuenta);
+
+  // Cualquier variante de Mercado Pago se considera Tarjeta Crédito.
+  if(n.indexOf('mercado pago') >= 0) return 'Tarjeta Crédito';
+
+  // Conserva el mapeo original para las demás cuentas.
+  return AM[cuenta] || AM[(cuenta || '').trim()] || 'Otro';
+}
+
+function normalizeMercadoPago(){
+  if(!ST || !Array.isArray(ST.balances)) return;
+
+  ST.balances.forEach(function(b){
+    b.tipo = tipoCuentaDashboard(b.cuenta);
+  });
+
+  function totalTipo(tipo){
+    return ST.balances
+      .filter(function(b){ return b.tipo === tipo; })
+      .reduce(function(s,b){ return s + b.saldo; },0);
+  }
+
+  var liq  = totalTipo('Liquidez');
+  var tc   = totalTipo('Tarjeta Crédito');
+  var inv  = totalTipo('Inversiones');
+  var edu  = totalTipo('Inversión Educativa');
+  var pinm = totalTipo('Patrimonio Inmueble');
+  var pveh = totalTipo('Patrimonio Vehículo');
+
+  ST.summary.liquidez = liq;
+  ST.summary.deuda_tc = tc;
+  ST.summary.disponible = liq + tc;
+  ST.summary.inversiones = inv;
+  ST.summary.inv_educativa = edu;
+  ST.summary.patrimonio_inmueble = pinm;
+  ST.summary.patrimonio_vehiculo = pveh;
+  ST.summary.patrimonio_neto = ST.balances.reduce(function(s,b){
+    return s + b.saldo;
+  },0);
+}
+
+// ---------- Creación de la pestaña Ingresos ----------
+function ensureIncomeTab(){
+
+  if(document.getElementById('tab-ingresos')){
+    return;
+  }
+
+  var tabs = document.querySelector('.tabs');
+
+  var cuentasTab = Array.prototype.slice
+    .call(tabs.children)
+    .find(function(el){
+
+      return el.getAttribute('onclick') &&
+             el.getAttribute('onclick').indexOf("'cuentas'") >= 0;
+    });
+
+  var tab = document.createElement('div');
+
+  tab.className = 'tab';
+  tab.textContent = 'Ingresos';
+  tab.setAttribute(
+    'onclick',
+    "switchTab('ingresos',this)"
+  );
+
+  tabs.insertBefore(
+    tab,
+    cuentasTab || null
+  );
+
+  var divider = document.querySelector('.tab-divider');
+
+  var content = document.createElement('div');
+
+  content.className = 'tab-content';
+  content.id = 'tab-ingresos';
+
+  content.innerHTML = `
+
+    <div class="kpis" id="kIngresos"></div>
+
+    <div class="charts">
+
+      <div class="cc full">
+        <h3>
+          Ingresos por Mes
+          <small>click para ver detalle</small>
+        </h3>
+
+        <div id="cIngresoMes"></div>
+      </div>
+
+
+      <div class="cc full">
+        <h3>
+          Ingresos Mensuales por Año
+          <small>
+            promedio mensual y tendencia del año actual
+          </small>
+        </h3>
+
+        <div id="cIngresoYear"></div>
+      </div>
+
+
+      <div class="cc">
+        <h3>
+          Distribución de Ingresos
+          <small>click para ver detalle</small>
+        </h3>
+
+        <div id="cIngresoPie"></div>
+      </div>
+
+
+      <div class="cc">
+        <h3>
+          Top Categorías de Ingreso
+          <small>click para ver detalle</small>
+        </h3>
+
+        <div id="cIngresoBar"></div>
+      </div>
+
+
+      <div class="cc full">
+        <h3>
+          Cuentas que reciben Ingresos
+          <small>click para ver detalle</small>
+        </h3>
+
+        <div id="cIngresoCuenta"></div>
+      </div>
+
+
+      <div class="cc full">
+        <h3>
+          Ingresos por Día
+          <small>click para ver detalle</small>
+        </h3>
+
+        <div id="cIngresoDow"></div>
+      </div>
+
+    </div>
+
+
+    <h3
+      style="
+        color:#fff;
+        padding:8px 0 4px;
+        font-size:.9rem
+      "
+    >
+      Transacciones de Ingreso
+    </h3>
+
+
+    <div class="tx-sec">
+
+      <div
+        class="tx-hdr"
+        style="color:#4ECDC4"
+      >
+        Ingresos
+
+        <span
+          class="tx-badge"
+          style="
+            background:#4ECDC433;
+            color:#4ECDC4
+          "
+          id="cntIngresosTab"
+        ></span>
+
+      </div>
+
+
+      <div
+        class="tw"
+        style="max-height:500px"
+      >
+
+        <table>
+
+          <thead>
+
+            <tr>
+              <th>Fecha</th>
+              <th>Categoría</th>
+              <th>Sub</th>
+              <th>Descripción</th>
+              <th>Importe</th>
+              <th>Cuenta</th>
+            </tr>
+
+          </thead>
+
+          <tbody id="tbIngresosTab"></tbody>
+
+        </table>
+
+      </div>
+
+    </div>
+  `;
+
+  divider.parentNode.insertBefore(
+    content,
+    divider.nextSibling
+  );
+}
+
+function aggregateIncome(rows, field){
+  var out = {};
+  rows.forEach(function(r){
+    var key = r[field] || 'Sin categoría';
+    out[key] = (out[key] || 0) + r.importe;
+  });
+  return Object.keys(out).map(function(k){ return [k,out[k]]; })
+    .sort(function(a,b){ return b[1]-a[1]; });
+}
+
+
+function renderIncomeYearChart(f){
+
+  var allRows = (ST.rawIngresos || []).slice();
+
+  // La gráfica anual respeta los años seleccionados,
+  // pero no aplica el filtro de mes.
+  if(f && f.years && f.years.length > 0){
+    allRows = allRows.filter(function(r){
+      return f.years.indexOf(r.ano) >= 0;
+    });
+  }
+
+  var currentDate = new Date();
+  var currentYear = currentDate.getFullYear();
+  var currentMonth = currentDate.getMonth() + 1;
+
+  // Agrupar ingresos por año y mes.
+  var yearMonth = {};
+
+  allRows.forEach(function(r){
+
+    if(!yearMonth[r.ano]){
+      yearMonth[r.ano] = Array(12).fill(0);
+    }
+
+    yearMonth[r.ano][r.mes - 1] += r.importe;
+  });
+
+  var years = Object.keys(yearMonth)
+    .map(function(y){ return Number(y); })
+    .sort(function(a,b){ return a-b; });
+
+  var traces = [];
+  var annotations = [];
+
+  years.forEach(function(year,yearIndex){
+
+    var values = yearMonth[year].slice();
+    var isCurrentYear = year === currentYear;
+
+    // Para el año actual no mostramos ceros en meses futuros.
+    var displayValues = values.map(function(value,index){
+
+      var monthNumber = index + 1;
+
+      if(isCurrentYear && monthNumber > currentMonth){
+        return null;
+      }
+
+      return value;
+    });
+
+    /*
+      PROMEDIO MENSUAL
+
+      Años anteriores:
+      total anual / 12 meses.
+
+      Año actual:
+      únicamente meses cerrados.
+      El mes actual no se incluye porque todavía está incompleto.
+    */
+
+    var monthsForAverage;
+    var totalForAverage;
+
+    if(isCurrentYear){
+
+      monthsForAverage = currentMonth - 1;
+
+      // Si estamos en enero, usamos enero para evitar división entre cero.
+      if(monthsForAverage < 1){
+        monthsForAverage = 1;
+      }
+
+      totalForAverage = values
+        .slice(0,monthsForAverage)
+        .reduce(function(sum,value){
+          return sum + value;
+        },0);
+
+    }else{
+
+      monthsForAverage = 12;
+
+      totalForAverage = values.reduce(function(sum,value){
+        return sum + value;
+      },0);
+    }
+
+    var monthlyAverage = monthsForAverage > 0
+      ? totalForAverage / monthsForAverage
+      : 0;
+
+    var color = CL[yearIndex % CL.length];
+
+    // El año actual siempre se muestra en verde.
+    if(isCurrentYear){
+      color = '#4ECDC4';
+    }
+
+    traces.push({
+      x:MN,
+      y:displayValues,
+      customdata:MN.map(function(_,index){
+        return {
+          year:year,
+          month:index + 1,
+          trend:false
+        };
+      }),
+      type:'scatter',
+      mode:'lines+markers',
+      name:String(year) + ' | Prom: ' + fmt(monthlyAverage),
+      line:{
+        color:color,
+        width:isCurrentYear ? 4 : 2
+      },
+      marker:{
+        color:color,
+        size:isCurrentYear ? 9 : 6
+      },
+      connectgaps:false,
+      hovertemplate:
+        '<b>' + year + '</b><br>' +
+        '%{x}<br>' +
+        'Ingreso: $%{y:,.0f}<br>' +
+        'Promedio mensual: ' + fmt(monthlyAverage) +
+        '<extra></extra>'
+    });
+
+    // Línea horizontal del promedio mensual.
+    traces.push({
+      x:MN,
+      y:MN.map(function(){
+        return monthlyAverage;
+      }),
+      type:'scatter',
+      mode:'lines',
+      name:'Promedio ' + year,
+      legendgroup:'avg-' + year,
+      showlegend:false,
+      hoverinfo:'skip',
+      line:{
+        color:color,
+        width:1,
+        dash:'dot'
+      },
+      opacity:0.45
+    });
+
+    // Etiqueta de promedio en la parte derecha.
+    annotations.push({
+      x:'Dic',
+      y:monthlyAverage,
+      xref:'x',
+      yref:'y',
+      text:String(year) + ': ' + fmt(monthlyAverage) + '/mes',
+      showarrow:false,
+      xanchor:'right',
+      yshift:yearIndex % 2 === 0 ? 10 : -10,
+      font:{
+        color:color,
+        size:9
+      },
+      bgcolor:'rgba(10,10,26,.70)',
+      bordercolor:color,
+      borderwidth:1,
+      borderpad:3
+    });
+  });
+
+  // =========================================================
+  // TENDENCIA DEL AÑO ACTUAL
+  // Se calcula usando únicamente meses cerrados.
+  // =========================================================
+
+  if(yearMonth[currentYear]){
+
+    var currentValues = yearMonth[currentYear].slice();
+
+    var closedMonths = currentMonth - 1;
+
+    // En enero se utiliza el mes actual si ya tiene información.
+    if(closedMonths < 1){
+      closedMonths = 1;
+    }
+
+    var historicalValues = currentValues.slice(0,closedMonths);
+
+    if(historicalValues.length >= 2){
+
+      var regression = lr(historicalValues);
+
+      var trendValues = MN.map(function(_,index){
+
+        // lr trabaja con posiciones iniciando en cero.
+        var predicted = regression.predict(index);
+
+        return Math.max(0,predicted);
+      });
+
+      traces.push({
+        x:MN,
+        y:trendValues,
+        customdata:MN.map(function(_,index){
+          return {
+            year:currentYear,
+            month:index + 1,
+            trend:true
+          };
+        }),
+        type:'scatter',
+        mode:'lines',
+        name:'Tendencia ' + currentYear,
+        line:{
+          color:'#FFEAA7',
+          width:3,
+          dash:'dash'
+        },
+        hovertemplate:
+          '<b>Tendencia ' + currentYear + '</b><br>' +
+          '%{x}<br>' +
+          'Estimado: $%{y:,.0f}' +
+          '<extra></extra>'
+      });
+
+      var trendDirection = regression.slope > 0
+        ? 'Tendencia creciente'
+        : regression.slope < 0
+          ? 'Tendencia decreciente'
+          : 'Tendencia estable';
+
+      annotations.push({
+        x:0.01,
+        y:1.12,
+        xref:'paper',
+        yref:'paper',
+        text:
+          '<b>' + trendDirection + '</b>' +
+          ' | Cambio mensual estimado: ' +
+          fmt(Math.abs(regression.slope)),
+        showarrow:false,
+        xanchor:'left',
+        font:{
+          color:regression.slope >= 0 ? '#4ECDC4' : '#FF6B6B',
+          size:10
+        }
+      });
+    }
+  }
+
+  var element = document.getElementById('cIngresoYear');
+
+  if(!element){
+    return;
+  }
+
+  Plotly.purge(element);
+
+  Plotly.newPlot(
+    element,
+    traces,
+    Object.assign({},LB,{
+      height:430,
+      hovermode:'x unified',
+      annotations:annotations,
+      legend:{
+        x:0,
+        y:1.18,
+        orientation:'h',
+        font:{
+          size:9
+        }
+      },
+      xaxis:{
+        gridcolor:'#1f1f3a',
+        type:'category',
+        categoryorder:'array',
+        categoryarray:MN
+      },
+      yaxis:{
+        gridcolor:'#1f1f3a',
+        tickprefix:'$',
+        separatethousands:true,
+        rangemode:'tozero'
+      },
+      margin:{
+        l:70,
+        r:35,
+        t:65,
+        b:50
+      }
+    }),
+    {
+      responsive:true,
+      displayModeBar:false
+    }
+  ).then(function(){
+
+    element.on('plotly_click',function(event){
+
+      var point = event.points[0];
+
+      if(!point.customdata){
+        return;
+      }
+
+      // La línea de tendencia no abre detalle.
+      if(point.customdata.trend){
+        return;
+      }
+
+      var selectedYear = point.customdata.year;
+      var selectedMonth = point.customdata.month;
+
+      var detailRows = (ST.rawIngresos || [])
+        .filter(function(r){
+          return r.ano === selectedYear &&
+                 r.mes === selectedMonth;
+        })
+        .sort(function(a,b){
+          return b.fecha > a.fecha ? 1 : -1;
+        });
+
+      openDrill(
+        'Ingresos ' +
+        MN[selectedMonth - 1] +
+        ' ' +
+        selectedYear,
+        detailRows
+      );
+    });
+  });
+}
+
+function renderIncomeTab(){
+  ensureIncomeTab();
+
+  var f = getF();
+  var rows = filtRaw(ST.rawIngresos || [],f);
+  renderIncomeYearChart(f);
+  var total = rows.reduce(function(s,r){ return s+r.importe; },0);
+  var promedio = rows.length ? total/rows.length : 0;
+
+  var periods = {};
+  rows.forEach(function(r){
+    var p = r.ano+'-'+(r.mes<10?'0':'')+r.mes;
+    periods[p] = (periods[p] || 0) + r.importe;
+  });
+  var pKeys = Object.keys(periods).sort();
+  var promMes = pKeys.length ? total/pKeys.length : 0;
+  var mayor = pKeys.length ? pKeys.reduce(function(a,b){
+    return periods[b] > periods[a] ? b : a;
+  }) : null;
+
+  document.getElementById('kIngresos').innerHTML = [
+    {i:'💰',l:'Ingresos',v:fmt(total),c:'g'},
+    {i:'🧾',l:'Transacciones',v:rows.length,c:'b'},
+    {i:'📊',l:'Promedio / Mes',v:fmt(promMes),c:'y'},
+    {i:'➕',l:'Promedio / Ingreso',v:fmt(promedio),c:'cy'},
+    {i:'🏆',l:'Mejor Mes',v:mayor?mL(mayor):'--',c:'p'},
+    {i:'📈',l:'Mayor Mes',v:mayor?fmt(periods[mayor]):fmt(0),c:'o'}
+  ].map(function(x){
+    return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div>'+ 
+      '<div class="lb">'+x.l+'</div><div class="vl">'+x.v+'</div></div>';
+  }).join('');
+
+  // Ingresos mensuales
+  var mesEl = document.getElementById('cIngresoMes');
+  Plotly.purge(mesEl);
+  Plotly.newPlot(mesEl,[{
+    x:pKeys.map(mL),
+    y:pKeys.map(function(p){return periods[p];}),
+    type:'bar',
+    marker:{color:'#4ECDC4'},
+    text:pKeys.map(function(p){return fmt(periods[p]);}),
+    textposition:'outside',
+    textfont:{color:'#ccc',size:9},
+    hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'
+  }],Object.assign({},LB,{
+    height:340,
+    xaxis:{gridcolor:'#1f1f3a',tickangle:-45,type:'category'},
+    yaxis:{gridcolor:'#1f1f3a',tickprefix:'$',separatethousands:true}
+  }),{responsive:true,displayModeBar:false}).then(function(){
+    mesEl.on('plotly_click',function(ev){
+      var parts=ev.points[0].x.split('-');
+      var mi=MN.indexOf(parts[0])+1;
+      var fy=2000+parseInt(parts[1]);
+      openDrill('Ingresos '+ev.points[0].x,rows.filter(function(r){
+        return r.ano===fy && r.mes===mi;
+      }));
+    });
+  });
+
+  // Distribución por categoría
+  var cats = aggregateIncome(rows,'categoria');
+var pieEl = document.getElementById('cIngresoPie');
+
+if(pieEl){
+
+  Plotly.purge(pieEl);
+
+  Plotly.newPlot(pieEl,[{
+    labels:cats.map(function(d){
+      return d[0];
+    }),
+
+    values:cats.map(function(d){
+      return d[1];
+    }),
+
+    type:'pie',
+    hole:.42,
+
+    marker:{
+      colors:CL
+    },
+
+    textinfo:'label+percent',
+
+    textfont:{
+      color:'#fff',
+      size:9
+    },
+
+    hovertemplate:
+      '%{label}<br>' +
+      '$%{value:,.0f}' +
+      '<extra></extra>'
+
+  }],Object.assign({},LB,{
+    height:340,
+    showlegend:false
+  }),{
+    responsive:true,
+    displayModeBar:false
+
+  }).then(function(){
+
+    pieEl.on('plotly_click',function(ev){
+
+      var cat = ev.points[0].label;
+
+      openDrill(
+        'Ingresos: ' + cat,
+        rows.filter(function(r){
+          return r.categoria === cat;
+        })
+      );
+
+    });
+
+  });
+}
+
+
+  // Top categorías
+  var top = cats.slice(0,10);
+  var barEl = document.getElementById('cIngresoBar');
+  Plotly.purge(barEl);
+  Plotly.newPlot(barEl,[{
+    y:top.map(function(d){return d[0];}).reverse(),
+    x:top.map(function(d){return d[1];}).reverse(),
+    type:'bar',orientation:'h',
+    marker:{color:CL.slice(0,10).reverse()},
+    text:top.map(function(d){return fmt(d[1]);}).reverse(),
+    textposition:'outside',textfont:{color:'#ccc',size:9},
+    hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'
+  }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a'},yaxis:{automargin:true}}),
+  {responsive:true,displayModeBar:false}).then(function(){
+    barEl.on('plotly_click',function(ev){
+      var cat=ev.points[0].y;
+      openDrill('Ingresos: '+cat,rows.filter(function(r){return r.categoria===cat;}));
+    });
+  });
+
+  // Cuentas receptoras
+  var accounts = aggregateIncome(rows,'cuenta').slice(0,10);
+  var accEl = document.getElementById('cIngresoCuenta');
+  Plotly.purge(accEl);
+  Plotly.newPlot(accEl,[{
+    y:accounts.map(function(d){return d[0];}).reverse(),
+    x:accounts.map(function(d){return d[1];}).reverse(),
+    type:'bar',orientation:'h',marker:{color:'#45B7D1'},
+    text:accounts.map(function(d){return fmt(d[1]);}).reverse(),
+    textposition:'outside',textfont:{color:'#ccc',size:9},
+    hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'
+  }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a'},yaxis:{automargin:true}}),
+  {responsive:true,displayModeBar:false}).then(function(){
+    accEl.on('plotly_click',function(ev){
+      var cuenta=ev.points[0].y;
+      openDrill('Ingresos en '+cuenta,rows.filter(function(r){return r.cuenta===cuenta;}));
+    });
+  });
+
+  // Ingresos por día de la semana
+  var byDow=[0,0,0,0,0,0,0];
+  rows.forEach(function(r){byDow[r.dow]+=r.importe;});
+  var dowEl=document.getElementById('cIngresoDow');
+  Plotly.purge(dowEl);
+  Plotly.newPlot(dowEl,[{
+    x:DIAS,y:byDow,type:'bar',marker:{color:'#96CEB4'},
+    text:byDow.map(fmt),textposition:'outside',textfont:{color:'#ccc',size:9},
+    hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'
+  }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#1f1f3a'},yaxis:{gridcolor:'#1f1f3a',tickprefix:'$'}}),
+  {responsive:true,displayModeBar:false}).then(function(){
+    dowEl.on('plotly_click',function(ev){
+      var di=DIAS.indexOf(ev.points[0].x);
+      openDrill('Ingresos '+ev.points[0].x,rows.filter(function(r){return r.dow===di;}));
+    });
+  });
+
+  document.getElementById('cntIngresosTab').textContent=rows.length;
+  document.getElementById('tbIngresosTab').innerHTML=rows.slice(0,300).map(function(r){
+    return '<tr><td>'+r.fecha+'</td><td><span class="tag" style="background:#4ECDC433;color:#4ECDC4">'+
+      (r.categoria||'--')+'</span></td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+
+      '</td><td style="color:#4ECDC4;font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>';
+  }).join('');
+}
+
+// Extiende el cambio de pestañas sin modificar la lógica original.
+var _switchTabOriginal = switchTab;
+switchTab = function(n,el){
+  _switchTabOriginal(n,el);
+  if(n==='ingresos') renderIncomeTab();
+};
+
+// Extiende la aplicación de filtros: si Ingresos está visible, se actualiza.
+var _applyFiltersOriginal = applyFilters;
+applyFilters = function(){
+  _applyFiltersOriginal();
+  var t=document.getElementById('tab-ingresos');
+  if(t && t.classList.contains('active')) renderIncomeTab();
+};
+
+// Inicialización del parche.
+ensureIncomeTab();
+normalizeMercadoPago();
+renderAccounts();
+renderPatrimony();
+
+
+
+/* ===== ControlGastos Live Bridge + Fecha "Desde" configurable (v24) ===== */
+var CG_RAW_PAYLOAD = null;
+var CG_SINCE_KEY = 'cg_dash_since';
+
+function getSinceDate() {
+  var inp = document.getElementById('fSince');
+  if (inp && /^\d{4}-\d{2}-\d{2}$/.test(inp.value)) return inp.value;
+  try {
+    var saved = localStorage.getItem(CG_SINCE_KEY);
+    if (saved && /^\d{4}-\d{2}-\d{2}$/.test(saved)) return saved;
+  } catch (e) {}
+  return '2023-09-01';
+}
+
+function mapAppAccountType(accName, appType) {
+  var n = normalizarNombreCuenta(accName);
+  if (n.indexOf('mercado pago') >= 0 && n.indexOf('debito') < 0) return 'Tarjeta Crédito';
+  if (AM[accName] || AM[(accName || '').trim()]) return AM[accName] || AM[(accName || '').trim()];
+  if (appType === 'credit') return 'Tarjeta Crédito';
+  if (appType === 'cash' || appType === 'bank' || appType === 'emoney') return 'Liquidez';
+  if (appType === 'investment') return 'Inversiones';
+  return 'Otro';
+}
+
+function buildStateFromAppPayload(payload, sinceISO) {
+  var accs = payload.accounts || {};
+  var txs = payload.transactions || {};
+  var balsMap = payload.balances || {};
+  var since = sinceISO || getSinceDate();
+
+  // Build balances directly from live ControlGastos balances (respecting visible & initialBalance)
+  var balances = [];
+  Object.keys(accs).forEach(function (id) {
+    var a = accs[id];
+    if (!a || a.visible === false || a.includeInTotal === false) return;
+    if (HIDE.indexOf(a.name) >= 0) return;
+    var sal = typeof balsMap[id] === 'number' ? balsMap[id] : 0;
+    if (Math.abs(sal) <= 1) return;
+    balances.push({
+      cuenta: a.name || id,
+      saldo: sal,
+      tipo: mapAppAccountType(a.name || '', a.type || '')
+    });
+  });
+
+  var bT = function (t) {
+    return balances.filter(function (b) { return b.tipo === t; }).reduce(function (x, b) { return x + b.saldo; }, 0);
+  };
+  var liq = bT('Liquidez'), dtc = bT('Tarjeta Crédito'), inv = bT('Inversiones'),
+      edu = bT('Inversión Educativa'), pinm = bT('Patrimonio Inmueble'), pveh = bT('Patrimonio Vehículo');
+  var summary = {
+    liquidez: liq, deuda_tc: dtc, disponible: liq + dtc,
+    inversiones: inv, inv_educativa: edu,
+    patrimonio_inmueble: pinm, patrimonio_vehiculo: pveh,
+    patrimonio_neto: balances.reduce(function (x, b) { return x + b.saldo; }, 0)
+  };
+
+  var TYPE_LABELS = {
+    expense: 'Gastos',
+    income: 'Ingreso',
+    transfer_in: 'Dinero ingresado',
+    transfer_out: 'Dinero gastado'
+  };
+
+  var rows = [];
+  Object.keys(txs).forEach(function (id) {
+    var t = txs[id];
+    if (!t || !t.date) return;
+    var fs = String(t.date).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fs)) return;
+    var acc = t.accountId ? accs[t.accountId] : null;
+    var accName = (acc && acc.name) || 'Sin cuenta';
+    var parts = fs.split('-');
+    var y = +parts[0], m = +parts[1], day = +parts[2];
+    var dObj = new Date(y, m - 1, day);
+    var dow = dObj.getDay() === 0 ? 6 : dObj.getDay() - 1;
+    var cat = (t.category || 'General').trim();
+    var tipo = TYPE_LABELS[t.type] || 'Gastos';
+    var desc = (t.description || t.note || '').trim();
+    var included = !acc || acc.includeInTotal !== false;
+    rows.push({
+      fecha: dObj, fs: fs, y: y, m: m, dow: dow,
+      tipo: tipo,
+      grp: fs >= since ? 'Yes' : 'No',
+      cat: cat,
+      sub: (t.subcategory || '').trim(),
+      desc: desc,
+      amt: +t.amount || 0,
+      acct: accName,
+      included: included
+    });
+  });
+
+  var act = rows.filter(function (r) { return r.grp === 'Yes' && r.cat !== 'Modificar saldo' && r.included; });
+  var gas = act.filter(function (r) { return r.tipo === 'Gastos'; });
+  var ing = act.filter(function (r) { return r.tipo === 'Ingreso'; });
+  var mkR = function (r) {
+    return { fecha: r.fs, ano: r.y, mes: r.m, dow: r.dow, tipo: r.tipo, categoria: r.cat, sub: r.sub, desc: r.desc, importe: r.amt, cuenta: r.acct };
+  };
+  var rawGastos = gas.map(mkR);
+  var rawIngresos = ing.map(mkR);
+  var rawAll = rows.filter(function (r) { return HIDE.indexOf(r.acct) < 0; }).map(mkR);
+
+  var mk = function (r) { return r.y + '-' + (r.m < 10 ? '0' : '') + r.m; };
+  var mG = {}, mI = {};
+  gas.forEach(function (r) { var k = mk(r); mG[k] = (mG[k] || 0) + r.amt; });
+  ing.forEach(function (r) { var k = mk(r); mI[k] = (mI[k] || 0) + r.amt; });
+  var ap = Object.keys(mG).concat(Object.keys(mI)).filter(function (v, i, a) { return a.indexOf(v) === i; }).sort();
+  var monthly = ap.map(function (p) {
+    var g = mG[p] || 0, i = mI[p] || 0, a = i - g;
+    var parts = p.split('-');
+    return { Ano: +parts[0], Mes: +parts[1], Periodo: p, Gastos: g, Ingresos: i, Ahorro: a, TasaAhorro: i > 0 ? Math.round(a / i * 1000) / 10 : 0 };
+  });
+  var ca = {}; gas.forEach(function (r) { var k = r.y + '|' + r.m + '|' + r.cat; ca[k] = (ca[k] || 0) + r.amt; });
+  var catDetail = Object.keys(ca).map(function (k) { var p = k.split('|'); return { Ano: +p[0], Mes: +p[1], Cat: p[2], Importe: ca[k] }; });
+  var pa = {}; gas.forEach(function (r) { var k = r.y + '|' + r.m + '|' + r.acct; pa[k] = (pa[k] || 0) + r.amt; });
+  var payDetail = Object.keys(pa).map(function (k) { var p = k.split('|'); return { Ano: +p[0], Mes: +p[1], Cuentas: p[2], Importe: pa[k] }; });
+  var ia = {}; ing.forEach(function (r) { var k = r.y + '|' + r.m + '|' + r.cat; ia[k] = (ia[k] || 0) + r.amt; });
+  var incDetail = Object.keys(ia).map(function (k) { var p = k.split('|'); return { Ano: +p[0], Mes: +p[1], Cat: p[2], Importe: ia[k] }; });
+  var da = {}; gas.forEach(function (r) { var k = r.y + '|' + r.m + '|' + r.dow; da[k] = (da[k] || 0) + r.amt; });
+  var dowDetail = Object.keys(da).map(function (k) { var p = k.split('|'); return { Ano: +p[0], Mes: +p[1], Dia: +p[2], Importe: da[k] }; });
+  var txAll = act.sort(function (a, b) { return b.fecha - a.fecha; }).slice(0, 800).map(function (r) {
+    return { Fecha: r.fs, Tipo: r.tipo, Cat: r.cat, Sub: r.sub, Desc: r.desc, Amt: r.amt, Acct: r.acct };
+  });
+  var years = [];
+  ap.forEach(function (p) { var y = +p.slice(0, 4); if (years.indexOf(y) < 0) years.push(y); });
+  years.sort();
+
+  ST = {
+    monthly: monthly, catDetail: catDetail, payDetail: payDetail, incDetail: incDetail,
+    dowDetail: dowDetail, txAll: txAll, balances: balances, summary: summary,
+    years: years, rawGastos: rawGastos, rawIngresos: rawIngresos, rawAll: rawAll
+  };
+}
+
+function loadFromControlGastos(sinceOverride) {
+  try {
+    var raw = localStorage.getItem('cg_dashboard_payload');
+    if (!raw) return false;
+    CG_RAW_PAYLOAD = JSON.parse(raw);
+    var since = sinceOverride || getSinceDate();
+    var inp = document.getElementById('fSince');
+    if (inp) inp.value = since;
+    buildStateFromAppPayload(CG_RAW_PAYLOAD, since);
+    document.getElementById('LS').style.display = 'none';
+    document.getElementById('MA').style.display = 'block';
+    var h1 = document.querySelector('.header h1');
+    if (h1 && CG_RAW_PAYLOAD.walletName) {
+      h1.innerHTML = '&#128202; <span>Dashboard</span> — ' + CG_RAW_PAYLOAD.walletName;
+    }
+    var ft = document.getElementById('footerTxt');
+    if (ft) ft.textContent = 'ControlGastos Dashboard · Datos en vivo desde ' + since;
+    ensureIncomeTab();
+    initF();
+    applyFilters();
+    renderAccounts();
+    renderPatrimony();
+    renderIntel();
+    return true;
+  } catch (e) {
+    console.warn('Error cargando datos de ControlGastos:', e);
+    return false;
+  }
+}
+
+(function initDashboardLive() {
+  var inp = document.getElementById('fSince');
+  if (inp) {
+    inp.value = getSinceDate();
+    inp.addEventListener('change', function () {
+      var v = inp.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return;
+      try { localStorage.setItem(CG_SINCE_KEY, v); } catch (e) {}
+      if (CG_RAW_PAYLOAD) {
+        buildStateFromAppPayload(CG_RAW_PAYLOAD, v);
+        initF();
+        applyFilters();
+        renderAccounts();
+        renderPatrimony();
+        renderIntel();
+        var activeTab = document.querySelector('.tab-content.active');
+        if (activeTab && activeTab.id === 'tab-ingresos') renderIncomeTab();
+        var ft = document.getElementById('footerTxt');
+        if (ft) ft.textContent = 'ControlGastos Dashboard · Datos en vivo desde ' + v;
+      }
+    });
+  }
+  loadFromControlGastos();
+})();
+
+</script>
+</body>
+</html>

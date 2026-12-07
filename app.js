@@ -4526,6 +4526,28 @@ function qtMakeRow(seed) {
     note: s.note || ''
   };
 }
+function openDesktopDashboard() {
+  var wName = currentWalletId === 'personal'
+    ? 'Mi cartera'
+    : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
+  var payload = {
+    generatedAt: Date.now(),
+    walletId: currentWalletId,
+    walletName: wName,
+    currency: profile.currency || 'MXN',
+    accounts: cleanForStore(curAccounts()),
+    transactions: cleanForStore(curTransactions()),
+    budgets: cleanForStore(curBudgets()),
+    balances: balances()
+  };
+  try {
+    localStorage.setItem('cg_dashboard_payload', JSON.stringify(payload));
+  } catch (e) {
+    alert('No se pudo preparar el tablero en el navegador: ' + (e.message || e));
+    return;
+  }
+  window.open('./dashboard.html', '_blank');
+}
 function openQuickTable() {
   setTimeout(syncBackSentinel, 0);
   if ($('qtMsg')) $('qtMsg').textContent = '';
@@ -5092,6 +5114,7 @@ function wireUp() {
   $('btnConfirmImport').addEventListener('click', confirmImport);
   $('btnCancelImport').addEventListener('click', closeImport);
   if ($('btnQuickTable')) $('btnQuickTable').addEventListener('click', openQuickTable);
+  if ($('btnOpenDashboard')) $('btnOpenDashboard').addEventListener('click', openDesktopDashboard);
   if ($('btnCloseQuickTable')) $('btnCloseQuickTable').addEventListener('click', closeQuickTable);
   if ($('btnQtCancel')) $('btnQtCancel').addEventListener('click', closeQuickTable);
   if ($('btnQtAddRow')) $('btnQtAddRow').addEventListener('click', function () { qtAddRow(); });
