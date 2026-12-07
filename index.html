@@ -35,6 +35,7 @@
     <div class="row">
       <input type="hidden" id="walletSelect" value="personal">
       <button type="button" id="walletSelectBtn" class="selectbtn walletbtn" aria-label="Cartera"><span class="selectbtn-label">Mi cartera</span><span class="chev">▾</span></button>
+      <button type="button" id="btnQuickTable" class="desktop-only-btn" title="Captura rápida en tabla (solo PC)">⌨ Tabla</button>
       <button type="button" id="syncPill" class="syncpill" title="Toca para sincronizar todo con Firebase">Sincronizado</button>
       <span id="userChip" class="userchip"></span>
     </div>
@@ -257,6 +258,47 @@
     </div>
     <input id="pickerSearch" class="searchbar hidden" type="search" placeholder="Buscar…" autocomplete="off">
     <div id="pickerOptions" class="picker-options"></div>
+  </div>
+</div>
+
+
+<!-- ============ CAPTURA RÁPIDA EN TABLA (SOLO PC, v22) ============ -->
+<div id="quickTableModal" class="modal-back hidden">
+  <div class="modal qt-modal">
+    <div class="modal-head">
+      <button id="btnCloseQuickTable" class="backbtn" type="button" aria-label="Volver"><svg class="back-ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg></button>
+      <h2>Captura rápida en tabla</h2>
+      <div class="qt-head-btns">
+        <button id="btnQtPaste" class="btn small secondary" type="button">Pegar Excel</button>
+        <button id="btnQtAddRow" class="btn small secondary" type="button">+ Fila</button>
+      </div>
+    </div>
+    <p class="small">Usa <b>Tab</b> para pasar entre celdas y <b>Enter</b> en Nota para agregar otra fila. Las filas sin importe se ignoran.</p>
+    <div class="qt-wrap">
+      <table class="qt-table">
+        <thead>
+          <tr>
+            <th>Fecha</th>
+            <th>Tipo</th>
+            <th>Cuenta</th>
+            <th>Categoría</th>
+            <th>Subcategoría</th>
+            <th>Importe</th>
+            <th>Nota</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="qtBody"></tbody>
+      </table>
+    </div>
+    <div class="qt-footer">
+      <div id="qtSummary" class="qt-summary"></div>
+      <div class="qt-actions">
+        <button id="btnQtCancel" class="btn ghost" type="button">Cancelar</button>
+        <button id="btnQtSave" class="btn" type="button">Guardar movimientos</button>
+      </div>
+    </div>
+    <p id="qtMsg" class="loginmsg"></p>
   </div>
 </div>
 

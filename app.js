@@ -4414,6 +4414,335 @@ async function deleteCurrentTx() {
   } catch (e) { $('formMsg').textContent = 'No se pudo eliminar: ' + (e.message || e); }
 }
 
+
+/* ---------- v22: Captura rápida en tabla (solo escritorio) ---------- */
+var qtRows = [];
+function qtAccountsFor(kind) {
+  return Object.entries(curAccounts())
+    .map(function (kv) { var a = kv[1]; a._id = kv[0]; return a; })
+    .filter(function (a) {
+      if (!accVisible(a)) return false;
+      if (kind === 'income' && a.type === 'credit') return false;
+      return true;
+    })
+    .sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+}
+function qtCategoriesFor(kind) {
+  if (kind === 'transfer') return ['Transferencia'];
+  ensureCategoriesSeeded();
+  var list = sortedCategories(kind === 'income' ? 'income' : 'expense').map(function (c) { return c.name; });
+  return list.length ? list : ['General'];
+}
+function qtSubcategoriesFor(kind, catName) {
+  if (kind === 'transfer') return [];
+  var found = sortedCategories(kind === 'income' ? 'income' : 'expense').find(function (c) { return c.name === catName; });
+  return (found && Array.isArray(found.subcategories)) ? found.subcategories : [];
+}
+function qtMakeRow(seed) {
+  var s = seed || {};
+  var kind = s.kind || 'expense';
+  var accs = qtAccountsFor(kind);
+  var cats = qtCategoriesFor(kind);
+  var firstAcc = accs[0] ? accs[0]._id : '';
+  var secondAcc = accs[1] ? accs[1]._id : firstAcc;
+  return {
+    date: s.date || todayISO(),
+    kind: kind,
+    accountId: (s.accountId && accs.some(function (a) { return a._id === s.accountId; })) ? s.accountId : firstAcc,
+    toAccountId: (s.toAccountId && accs.some(function (a) { return a._id === s.toAccountId; })) ? s.toAccountId : secondAcc,
+    category: (s.category && cats.indexOf(s.category) >= 0) ? s.category : (cats[0] || 'General'),
+    subcategory: s.subcategory || '',
+    amount: s.amount || '',
+    note: s.note || ''
+  };
+}
+function openQuickTable() {
+  setTimeout(syncBackSentinel, 0);
+  if ($('qtMsg')) $('qtMsg').textContent = '';
+  if (!qtRows.length) {
+    qtRows = [];
+    for (var i = 0; i < 5; i++) qtRows.push(qtMakeRow());
+  }
+  qtRenderRows();
+  $('quickTableModal').classList.remove('hidden');
+  setTimeout(function () {
+    var firstAmt = document.querySelector('#qtBody .qt-amt');
+    if (firstAmt) firstAmt.focus();
+  }, 40);
+}
+function closeQuickTable() {
+  if ($('quickTableModal')) $('quickTableModal').classList.add('hidden');
+  if ($('qtMsg')) $('qtMsg').textContent = '';
+  syncBackSentinel();
+}
+function qtRenderRows() {
+  var tbody = $('qtBody');
+  if (!tbody) return;
+  var html = '';
+  qtRows.forEach(function (r, idx) {
+    var accs = qtAccountsFor(r.kind);
+    var cats = qtCategoriesFor(r.kind);
+    var subs = qtSubcategoriesFor(r.kind, r.category);
+    var accOpts = accs.map(function (a) {
+      return '<option value="' + esc(a._id) + '"' + (a._id === r.accountId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
+    }).join('');
+    var accCell;
+    if (r.kind === 'transfer') {
+      var toOpts = accs.map(function (a) {
+        return '<option value="' + esc(a._id) + '"' + (a._id === r.toAccountId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
+      }).join('');
+      accCell = '<div class="qt-acc-pair"><select onchange="qtSetField(' + idx + ',\'accountId\',this.value)">' + accOpts + '</select>' +
+        '<span>→</span><select onchange="qtSetField(' + idx + ',\'toAccountId\',this.value)">' + toOpts + '</select></div>';
+    } else {
+      accCell = '<select onchange="qtSetField(' + idx + ',\'accountId\',this.value)">' + accOpts + '</select>';
+    }
+    var catOpts = cats.map(function (c) {
+      return '<option value="' + esc(c) + '"' + (c === r.category ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('');
+    var subCell;
+    if (r.kind === 'transfer') {
+      subCell = '<input type="text" value="" disabled placeholder="—">';
+    } else if (subs.length) {
+      var subOpts = '<option value="">—</option>' + subs.map(function (s) {
+        return '<option value="' + esc(s) + '"' + (s === r.subcategory ? ' selected' : '') + '>' + esc(s) + '</option>';
+      }).join('');
+      subCell = '<select onchange="qtSetField(' + idx + ',\'subcategory\',this.value)">' + subOpts + '</select>';
+    } else {
+      subCell = '<input type="text" value="' + esc(r.subcategory) + '" placeholder="Opcional" oninput="qtSetField(' + idx + ',\'subcategory\',this.value)">';
+    }
+    html += '<tr>' +
+      '<td><input class="qt-date" type="date" value="' + esc(r.date) + '" onchange="qtSetField(' + idx + ',\'date\',this.value)"></td>' +
+      '<td><select class="qt-kind" onchange="qtSetKind(' + idx + ',this.value)">' +
+        '<option value="expense"' + (r.kind === 'expense' ? ' selected' : '') + '>Gasto</option>' +
+        '<option value="income"' + (r.kind === 'income' ? ' selected' : '') + '>Ingreso</option>' +
+        '<option value="transfer"' + (r.kind === 'transfer' ? ' selected' : '') + '>Transferencia</option>' +
+      '</select></td>' +
+      '<td>' + accCell + '</td>' +
+      '<td><select onchange="qtSetCat(' + idx + ',this.value)"' + (r.kind === 'transfer' ? ' disabled' : '') + '>' + catOpts + '</select></td>' +
+      '<td>' + subCell + '</td>' +
+      '<td><input class="qt-amt" type="text" inputmode="decimal" placeholder="0.00" value="' + esc(r.amount) + '" oninput="qtSetField(' + idx + ',\'amount\',this.value)"></td>' +
+      '<td><input type="text" placeholder="Opcional" value="' + esc(r.note) + '" oninput="qtSetField(' + idx + ',\'note\',this.value)" onkeydown="qtNoteKeydown(event,' + idx + ')"></td>' +
+      '<td><div class="qt-row-acts">' +
+        '<button type="button" class="qt-icon-btn" title="Duplicar fila" onclick="qtAddRow(' + idx + ')">⧉</button>' +
+        '<button type="button" class="qt-icon-btn del" title="Quitar fila" onclick="qtRemoveRow(' + idx + ')">✕</button>' +
+      '</div></td>' +
+      '</tr>';
+  });
+  tbody.innerHTML = html;
+  qtUpdateSummary();
+}
+function qtSetField(idx, key, val) {
+  if (!qtRows[idx]) return;
+  qtRows[idx][key] = val;
+  if (key === 'amount') qtUpdateSummary();
+}
+function qtSetKind(idx, kind) {
+  if (!qtRows[idx]) return;
+  var prev = qtRows[idx];
+  qtRows[idx] = qtMakeRow({ date: prev.date, kind: kind, accountId: prev.accountId, amount: prev.amount, note: prev.note });
+  qtRenderRows();
+}
+function qtSetCat(idx, cat) {
+  if (!qtRows[idx]) return;
+  qtRows[idx].category = cat;
+  qtRows[idx].subcategory = '';
+  qtRenderRows();
+}
+function qtAddRow(copyFromIdx) {
+  var base = typeof copyFromIdx === 'number' && qtRows[copyFromIdx]
+    ? { ...qtRows[copyFromIdx] }
+    : (qtRows.length ? { date: qtRows[qtRows.length - 1].date, kind: qtRows[qtRows.length - 1].kind, accountId: qtRows[qtRows.length - 1].accountId, toAccountId: qtRows[qtRows.length - 1].toAccountId } : {});
+  qtRows.push(qtMakeRow(base));
+  qtRenderRows();
+  setTimeout(function () {
+    var rows = document.querySelectorAll('#qtBody tr');
+    var last = rows[rows.length - 1];
+    var inp = last && last.querySelector('.qt-amt');
+    if (inp) inp.focus();
+  }, 20);
+}
+function qtRemoveRow(idx) {
+  if (qtRows.length <= 1) { qtRows = [qtMakeRow()]; }
+  else { qtRows.splice(idx, 1); }
+  qtRenderRows();
+}
+function qtNoteKeydown(ev, idx) {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (idx === qtRows.length - 1) qtAddRow();
+    else {
+      var rows = document.querySelectorAll('#qtBody tr');
+      var nxt = rows[idx + 1] && rows[idx + 1].querySelector('.qt-amt');
+      if (nxt) nxt.focus();
+    }
+  }
+}
+function qtParsePastedText(text) {
+  var lines = String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+  var out = [];
+  var allAccs = qtAccountsFor('expense');
+  var findAccId = function (name) {
+    var q = normText(name || '');
+    if (!q) return '';
+    var m = allAccs.find(function (a) { return normText(a.name) === q; }) ||
+            allAccs.find(function (a) { return normText(a.name).indexOf(q) >= 0; });
+    return m ? m._id : '';
+  };
+  lines.forEach(function (line) {
+    var cols = line.indexOf('\t') >= 0 ? line.split('\t') : line.split(';');
+    if (cols.length < 2) cols = line.split(',');
+    cols = cols.map(function (c) { return c.trim(); });
+    /* Saltar encabezados típicos */
+    if (/^(fecha|date)$/i.test(cols[0])) return;
+    var rowSeed = {};
+    if (cols.length >= 6) {
+      /* Fecha | Tipo | Cuenta | Categoría | Subcategoría | Importe | Nota */
+      if (/^\d{4}-\d{2}-\d{2}$/.test(cols[0])) rowSeed.date = cols[0];
+      var kt = normText(cols[1]);
+      rowSeed.kind = kt.indexOf('ingr') >= 0 ? 'income' : (kt.indexOf('trans') >= 0 ? 'transfer' : 'expense');
+      var aid = findAccId(cols[2]); if (aid) rowSeed.accountId = aid;
+      if (cols[3]) rowSeed.category = cols[3];
+      if (cols[4]) rowSeed.subcategory = cols[4];
+      rowSeed.amount = cols[5];
+      if (cols[6]) rowSeed.note = cols[6];
+    } else if (cols.length >= 3) {
+      /* Formato compacto: Fecha | Categoría | Importe | Nota (opcional) */
+      if (/^\d{4}-\d{2}-\d{2}$/.test(cols[0])) {
+        rowSeed.date = cols[0];
+        rowSeed.category = cols[1];
+        rowSeed.amount = cols[2];
+        if (cols[3]) rowSeed.note = cols[3];
+      } else {
+        rowSeed.category = cols[0];
+        rowSeed.amount = cols[1];
+        if (cols[2]) rowSeed.note = cols[2];
+      }
+    } else if (cols.length === 2) {
+      rowSeed.note = cols[0];
+      rowSeed.amount = cols[1];
+    }
+    var n = parseAmount(rowSeed.amount);
+    if (!isNaN(n) && n > 0) {
+      rowSeed.amount = String(Math.round(n * 100) / 100);
+      out.push(qtMakeRow(rowSeed));
+    }
+  });
+  return out;
+}
+async function qtPasteFromClipboard() {
+  var text = '';
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      text = await navigator.clipboard.readText();
+    }
+  } catch (e) { text = ''; }
+  if (!text) {
+    text = prompt('Pega aquí las filas copiadas de Excel (columnas separadas por Tab o coma):') || '';
+  }
+  if (!text.trim()) return;
+  var parsed = qtParsePastedText(text);
+  if (!parsed.length) {
+    $('qtMsg').textContent = 'No se detectaron filas válidas con importe. Usa formato: Fecha, Categoría, Importe, Nota (o 7 columnas).';
+    return;
+  }
+  /* Reemplaza filas vacías iniciales si no se ha capturado nada */
+  var nonEmpty = qtRows.filter(function (r) { return String(r.amount || '').trim() !== ''; });
+  qtRows = nonEmpty.concat(parsed);
+  qtRenderRows();
+  $('qtMsg').textContent = '';
+  showToast(parsed.length + (parsed.length === 1 ? ' fila pegada' : ' filas pegadas'), 'ok');
+}
+function qtUpdateSummary() {
+  var valid = 0, inc = 0, exp = 0, tr = 0;
+  qtRows.forEach(function (r) {
+    var amt = parseAmount(r.amount);
+    if (isNaN(amt) || amt <= 0) return;
+    valid++;
+    if (r.kind === 'income') inc += amt;
+    else if (r.kind === 'transfer') tr += amt;
+    else exp += amt;
+  });
+  var el = $('qtSummary');
+  if (el) {
+    el.innerHTML = '<span>Listas: <b>' + valid + '</b></span>' +
+      (exp > 0 ? '<span>Gastos: <b class="neg">' + fmt(exp) + '</b></span>' : '') +
+      (inc > 0 ? '<span>Ingresos: <b class="pos">' + fmt(inc) + '</b></span>' : '') +
+      (tr > 0 ? '<span>Transf.: <b>' + fmt(tr) + '</b></span>' : '');
+  }
+  var btn = $('btnQtSave');
+  if (btn) btn.textContent = valid > 0 ? ('Guardar ' + valid + (valid === 1 ? ' movimiento' : ' movimientos')) : 'Guardar movimientos';
+}
+async function saveQuickTable() {
+  $('qtMsg').textContent = '';
+  var filled = [];
+  for (var i = 0; i < qtRows.length; i++) {
+    var r = qtRows[i];
+    if (String(r.amount || '').trim() === '') continue;
+    var amt = parseAmount(r.amount);
+    if (isNaN(amt) || amt <= 0) {
+      $('qtMsg').textContent = 'Fila ' + (i + 1) + ': escribe un importe válido mayor que cero.';
+      return;
+    }
+    if (!r.accountId) {
+      $('qtMsg').textContent = 'Fila ' + (i + 1) + ': elige una cuenta.';
+      return;
+    }
+    if (r.kind === 'transfer') {
+      if (!r.toAccountId || r.accountId === r.toAccountId) {
+        $('qtMsg').textContent = 'Fila ' + (i + 1) + ': en transferencia las cuentas origen y destino deben ser distintas.';
+        return;
+      }
+    }
+    filled.push({ row: r, amount: Math.round(amt * 100) / 100 });
+  }
+  if (!filled.length) {
+    $('qtMsg').textContent = 'Escribe al menos un importe para guardar.';
+    return;
+  }
+  var bp = basePath();
+  var now = Date.now();
+  var updates = {};
+  var touchedExpenseCats = [];
+  filled.forEach(function (item, idx) {
+    var r = item.row;
+    var baseRec = {
+      date: r.date || todayISO(),
+      category: r.kind === 'transfer' ? 'Transferencia' : (r.category || 'General'),
+      subcategory: r.kind === 'transfer' ? '' : (r.subcategory || '').trim(),
+      note: (r.note || '').trim(),
+      amount: item.amount,
+      tag: '',
+      description: '',
+      createdAt: now + idx
+    };
+    if (currentUser) {
+      baseRec.createdBy = currentUser.uid;
+      if (currentUser.email) baseRec.createdByEmail = currentUser.email;
+    }
+    if (r.kind === 'transfer') {
+      var tid = uid();
+      updates[bp + '/transactions/' + uid()] = { ...baseRec, accountId: r.accountId, type: 'transfer_out', transferId: tid };
+      updates[bp + '/transactions/' + uid()] = { ...baseRec, accountId: r.toAccountId, type: 'transfer_in', transferId: tid };
+    } else {
+      var type = r.kind === 'income' ? 'income' : 'expense';
+      updates[bp + '/transactions/' + uid()] = { ...baseRec, accountId: r.accountId, type: type };
+      if (type === 'expense') touchedExpenseCats.push({ cat: baseRec.category, date: baseRec.date });
+    }
+  });
+  try {
+    await dbUpdate(updates);
+    qtRows = [];
+    closeQuickTable();
+    showToast(filled.length + (filled.length === 1 ? ' movimiento guardado' : ' movimientos guardados'), 'ok');
+    if (touchedExpenseCats.length) {
+      var last = touchedExpenseCats[touchedExpenseCats.length - 1];
+      setTimeout(function () { checkBudgetAlertAfterSave(last.cat, last.date); }, 1800);
+    }
+  } catch (e) {
+    $('qtMsg').textContent = 'No se pudieron guardar: ' + (e.message || e);
+  }
+}
+
 /* ---------- Importar Excel ---------- */
 var ACCOUNT_TYPE_MAP = {
   cash: ['Dinero en efectivo'],
@@ -4696,6 +5025,15 @@ function wireUp() {
   $('importFile').addEventListener('change', onImportFile);
   $('btnConfirmImport').addEventListener('click', confirmImport);
   $('btnCancelImport').addEventListener('click', closeImport);
+  if ($('btnQuickTable')) $('btnQuickTable').addEventListener('click', openQuickTable);
+  if ($('btnCloseQuickTable')) $('btnCloseQuickTable').addEventListener('click', closeQuickTable);
+  if ($('btnQtCancel')) $('btnQtCancel').addEventListener('click', closeQuickTable);
+  if ($('btnQtAddRow')) $('btnQtAddRow').addEventListener('click', function () { qtAddRow(); });
+  if ($('btnQtPaste')) $('btnQtPaste').addEventListener('click', qtPasteFromClipboard);
+  if ($('btnQtSave')) $('btnQtSave').addEventListener('click', saveQuickTable);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && isVisibleEl('quickTableModal')) closeQuickTable();
+  });
   /* v15: guardar la posición de scroll (con pausa de 500 ms para no
      escribir en cada píxel) y guardar el estado al salir u ocultar la
      app, por si la recarga llega sin pasar por render(). */
@@ -4773,6 +5111,7 @@ function hasBackTarget() {
   if (isVisibleEl('formModal')) return true;
   if (isVisibleEl('accEditModal')) return true;
   if (isVisibleEl('importModal')) return true;
+  if (isVisibleEl('quickTableModal')) return true;
   if (openAccMenuId) return true;
   if (currentTab === 'stats' && (repDetail || catDetail)) return true;
   if (currentTab === 'accounts' && accountsView !== 'list') return true;
@@ -4786,6 +5125,7 @@ function goBackOneLevel() {
   if (isVisibleEl('formModal')) { closeForm(); return true; }
   if (isVisibleEl('accEditModal')) { closeAccEdit(); return true; }
   if (isVisibleEl('importModal')) { closeImport(); return true; }
+  if (isVisibleEl('quickTableModal')) { closeQuickTable(); return true; }
   if (openAccMenuId) { closeAccMenu(); return true; }
   if (currentTab === 'stats' && repDetail) { closeRepDetail(); return true; }
   if (currentTab === 'stats' && catDetail) { closeCatDetail(); return true; }
