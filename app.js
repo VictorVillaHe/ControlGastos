@@ -3960,6 +3960,42 @@ function formAccountCandidates() {
   if (formKind === 'income') return all.filter(function (kv) { return kv[1].type !== 'credit'; });
   return all;
 }
+function accountUsageScores(kind) {
+  var scores = {};
+  var cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - 90);
+  var cutoffISO = cutoff.toISOString().slice(0, 10);
+  Object.values(curTransactions()).forEach(function (t) {
+    if (!t || !t.accountId) return;
+    if ((t.category || '') === 'Modificar saldo') return;
+    if (kind === 'expense' && t.type !== 'expense') return;
+    if (kind === 'income' && t.type !== 'income') return;
+    var w = String(t.date || '').slice(0, 10) >= cutoffISO ? 3 : 1;
+    scores[t.accountId] = (scores[t.accountId] || 0) + w;
+  });
+  return scores;
+}
+function groupAccountsByUsage(entries, kind) {
+  var scores = accountUsageScores(kind);
+  var groups = {};
+  entries.forEach(function (kv) {
+    var t = (kv[1] && kv[1].type) || 'other';
+    (groups[t] = groups[t] || []).push(kv);
+  });
+  var types = Object.keys(groups).map(function (t) {
+    var list = groups[t].sort(function (a, b) {
+      var diff = (scores[b[0]] || 0) - (scores[a[0]] || 0);
+      return diff !== 0 ? diff : String(a[1].name || '').localeCompare(String(b[1].name || ''));
+    });
+    var totalScore = list.reduce(function (s, kv) { return s + (scores[kv[0]] || 0); }, 0);
+    return { type: t, list: list, score: totalScore };
+  });
+  types.sort(function (a, b) {
+    if (b.score !== a.score) return b.score - a.score;
+    return accountTypeLabel(a.type).localeCompare(accountTypeLabel(b.type));
+  });
+  return types;
+}
 function renderAccountGrid() {
   var grid = $('fAccountGrid');
   var accs = formAccountCandidates();
@@ -3969,19 +4005,32 @@ function renderAccountGrid() {
     formAccountId = null;
     return;
   }
-  /* Si la cuenta elegida dejó de ser válida con el nuevo filtro, se limpia. */
-  if (!formAccountId || !accs.some(function (kv) { return kv[0] === formAccountId; })) formAccountId = accs[0][0];
-  grid.innerHTML = accs.map(function (kv) {
-    return '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + escJsAttr(kv[0]) + '\')">' +
-      '<span class="accgrid-name">' + esc(kv[1].name) + '</span><span class="accgrid-bal">' + fmt(bals[kv[0]] || 0) + '</span></button>';
-  }).join('');
+  var grouped = groupAccountsByUsage(accs, formKind);
+  var ordered = [];
+  grouped.forEach(function (g) { g.list.forEach(function (kv) { ordered.push(kv); }); });
+  /* Si la cuenta elegida dejó de ser válida con el nuevo filtro, preselecciona la más usada. */
+  if (!formAccountId || !ordered.some(function (kv) { return kv[0] === formAccountId; })) formAccountId = ordered[0][0];
+  var html = '';
+  grouped.forEach(function (g) {
+    html += '<div class="accgrid-group-label"><span>' + accountTypeIcon(g.type) + '</span><span>' + esc(accountTypeLabel(g.type)) + '</span></div>';
+    g.list.forEach(function (kv) {
+      html += '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + escJsAttr(kv[0]) + '\')">' +
+        '<span class="accgrid-name">' + esc(kv[1].name) + '</span><span class="accgrid-bal">' + fmt(bals[kv[0]] || 0) + '</span></button>';
+    });
+  });
+  grid.innerHTML = html;
 }
 function pickFormAccount(id) { formAccountId = id; renderAccountGrid(); }
 /* Opciones de los selectores propios De/A (v7): el valor real vive en los
    <input type="hidden" id="fFrom"> / id="fTo"> y la etiqueta en sus botones. */
 var formFromOptions = [], formToOptions = [];
 function refreshTransferSelects() {
-  var visible = Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); });
+  var _trRaw = Object.entries(curAccounts()).filter(function (kv) { return accVisible(kv[1]); });
+  var _trScores = accountUsageScores('all');
+  var visible = _trRaw.sort(function (a, b) {
+    var d = (_trScores[b[0]] || 0) - (_trScores[a[0]] || 0);
+    return d !== 0 ? d : String(a[1].name || '').localeCompare(String(b[1].name || ''));
+  });
   var bals = balances();
   var prevFrom = $('fFrom').value, prevTo = $('fTo').value;
   var from = visible.some(function (kv) { return kv[0] === prevFrom; }) ? prevFrom : (visible[0] && visible[0][0]);
@@ -4418,14 +4467,35 @@ async function deleteCurrentTx() {
 /* ---------- v22: Captura rápida en tabla (solo escritorio) ---------- */
 var qtRows = [];
 function qtAccountsFor(kind) {
-  return Object.entries(curAccounts())
-    .map(function (kv) { var a = kv[1]; a._id = kv[0]; return a; })
-    .filter(function (a) {
-      if (!accVisible(a)) return false;
-      if (kind === 'income' && a.type === 'credit') return false;
-      return true;
-    })
-    .sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+  var entries = Object.entries(curAccounts()).filter(function (kv) {
+    if (!accVisible(kv[1])) return false;
+    if (kind === 'income' && kv[1].type === 'credit') return false;
+    return true;
+  });
+  var grouped = groupAccountsByUsage(entries, kind === 'transfer' ? 'all' : kind);
+  var out = [];
+  grouped.forEach(function (g) {
+    g.list.forEach(function (kv) {
+      var a = { ...kv[1], _id: kv[0] };
+      out.push(a);
+    });
+  });
+  return out;
+}
+function qtAccountOptionsHTML(accs, selectedId) {
+  var byType = [];
+  var map = {};
+  accs.forEach(function (a) {
+    var t = a.type || 'other';
+    if (!map[t]) { map[t] = []; byType.push(t); }
+    map[t].push(a);
+  });
+  return byType.map(function (t) {
+    var opts = map[t].map(function (a) {
+      return '<option value="' + esc(a._id) + '"' + (a._id === selectedId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
+    }).join('');
+    return '<optgroup label="' + esc(accountTypeLabel(t)) + '">' + opts + '</optgroup>';
+  }).join('');
 }
 function qtCategoriesFor(kind) {
   if (kind === 'transfer') return ['Transferencia'];
@@ -4483,14 +4553,10 @@ function qtRenderRows() {
     var accs = qtAccountsFor(r.kind);
     var cats = qtCategoriesFor(r.kind);
     var subs = qtSubcategoriesFor(r.kind, r.category);
-    var accOpts = accs.map(function (a) {
-      return '<option value="' + esc(a._id) + '"' + (a._id === r.accountId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
-    }).join('');
+    var accOpts = qtAccountOptionsHTML(accs, r.accountId);
     var accCell;
     if (r.kind === 'transfer') {
-      var toOpts = accs.map(function (a) {
-        return '<option value="' + esc(a._id) + '"' + (a._id === r.toAccountId ? ' selected' : '') + '>' + esc(a.name) + '</option>';
-      }).join('');
+      var toOpts = qtAccountOptionsHTML(accs, r.toAccountId);
       accCell = '<div class="qt-acc-pair"><select onchange="qtSetField(' + idx + ',\'accountId\',this.value)">' + accOpts + '</select>' +
         '<span>→</span><select onchange="qtSetField(' + idx + ',\'toAccountId\',this.value)">' + toOpts + '</select></div>';
     } else {
