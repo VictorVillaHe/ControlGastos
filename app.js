@@ -1427,6 +1427,7 @@ function showTab(tab) {
 }
 function render() {
   if (!currentUser) return;
+  scheduleDashboardSync();
   renderWalletSelect();
   $('monthLabel').textContent = monthLabel(currentMonth);
   document.querySelectorAll('#transSubnav button').forEach(function (b) {
@@ -4526,7 +4527,11 @@ function qtMakeRow(seed) {
     note: s.note || ''
   };
 }
-function openDesktopDashboard() {
+var _cgDashWin = null;
+var _cgDashSyncTimer = null;
+
+function syncDashboardPayload() {
+  if (!currentUser) return false;
   var wName = currentWalletId === 'personal'
     ? 'Mi cartera'
     : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
@@ -4542,11 +4547,33 @@ function openDesktopDashboard() {
   };
   try {
     localStorage.setItem('cg_dashboard_payload', JSON.stringify(payload));
+    return true;
   } catch (e) {
-    alert('No se pudo preparar el tablero en el navegador: ' + (e.message || e));
+    return false;
+  }
+}
+window.cgRefreshDashboardPayload = syncDashboardPayload;
+
+function scheduleDashboardSync() {
+  if (typeof window === 'undefined' || window.innerWidth < 900) return;
+  var hasDash = (_cgDashWin && !_cgDashWin.closed);
+  if (!hasDash) {
+    try { hasDash = !!localStorage.getItem('cg_dashboard_payload'); } catch (e) {}
+  }
+  if (!hasDash) return;
+  if (_cgDashSyncTimer) clearTimeout(_cgDashSyncTimer);
+  _cgDashSyncTimer = setTimeout(syncDashboardPayload, 350);
+}
+
+function openDesktopDashboard() {
+  if (!syncDashboardPayload()) {
+    alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  window.open('./dashboard.html', '_blank');
+  _cgDashWin = window.open('./dashboard.html', 'cg_dashboard');
+  if (_cgDashWin) {
+    try { _cgDashWin.focus(); } catch (e) {}
+  }
 }
 function openQuickTable() {
   setTimeout(syncBackSentinel, 0);
