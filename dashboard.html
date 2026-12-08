@@ -197,7 +197,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="kpis" id="kIntel"></div>
 <div class="insights-grid">
 <div class="ic2 full" style="border:1px solid #4ECDC444">
-  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--cg-border)"><h3 style="color:var(--cg-accent-hover);font-size:.95rem;margin:0;padding:0;border:none">&#x1F3AF; Veloc&iacute;metro del Mes &mdash; Control de Presupuesto <small>click en categor&iacute;a para detalle</small></h3><div style="display:flex;align-items:center;gap:6px"><label for="budgetSourceMode" style="font-size:.72rem;color:var(--cg-muted)">Base:</label><select id="budgetSourceMode" style="font-size:.74rem;padding:4px 8px"><option value="app">Presupuestos de la App</option><option value="hybrid">App + Prom. hist&oacute;rico</option><option value="hist">Solo Prom. hist&oacute;rico</option></select></div></div>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--cg-border)"><h3 style="color:var(--cg-accent-hover);font-size:.95rem;margin:0;padding:0;border:none">&#x1F3AF; Veloc&iacute;metro del Mes &mdash; Control de Presupuesto <small>click en categor&iacute;a para detalle</small></h3><div style="display:flex;align-items:center;gap:6px"><label for="budgetSourceMode" style="font-size:.72rem;color:var(--cg-muted)">Base:</label><select id="budgetSourceMode" style="font-size:.74rem;padding:4px 8px"><option value="hybrid" selected>App + Prom. hist&oacute;rico</option><option value="app">Solo Presupuestos App</option><option value="hist">Solo Prom. hist&oacute;rico</option></select></div></div>
   <div id="budgetKPIs" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px"></div>
   <div id="paceGauge" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
     <div id="paceChart" style="flex:1;min-width:250px"></div>
@@ -1951,7 +1951,7 @@ function refreshDashboardManual() {
 
 
 /* ===== v27: Presupuestos alineados a ControlGastos + Inteligencia completa ===== */
-var CG_BUDGET_MODE_KEY = 'cg_dash_budget_mode';
+var CG_BUDGET_MODE_KEY = 'cg_dash_budget_mode_v2';
 
 function getAppBudgetsMap() {
   var map = {};
@@ -1974,7 +1974,7 @@ function getSelectedBudgetMode(hasAppBudgets) {
   var sel = document.getElementById('budgetSourceMode');
   var saved = null;
   try { saved = localStorage.getItem(CG_BUDGET_MODE_KEY); } catch (e) {}
-  var mode = (sel && sel.value) || saved || (hasAppBudgets ? 'app' : 'hist');
+  var mode = saved || (sel && sel.value) || (hasAppBudgets ? 'hybrid' : 'hist');
   if (!hasAppBudgets && mode === 'app') mode = 'hist';
   if (sel && sel.value !== mode) sel.value = mode;
   return mode;
@@ -2036,10 +2036,11 @@ renderBudgetTracker = function () {
       src = 'hist';
     }
     var actual = curCats[cat] || 0;
-    if (mode !== 'app' && src === 'hist' && !(budget > 100 && actual > 0)) return;
-    if (budget <= 0) return;
+    if (mode === 'hist' && !(budget > 100 && actual > 0)) return;
+    if (mode === 'hybrid' && src === 'hist' && actual <= 0) return;
+    if (mode === 'app' && budget <= 0) return;
     var projected = dayOfMonth > 0 ? (actual / dayOfMonth * daysInMonth) : 0;
-    var pct = budget > 0 ? (actual / budget * 100) : 0;
+    var pct = budget > 0 ? (actual / budget * 100) : (actual > 0 ? 100 : 0);
     var pctProj = budget > 0 ? (projected / budget * 100) : 0;
     budgetData.push({
       cat: cat, budget: budget, histAvg: histAvg, actual: actual,

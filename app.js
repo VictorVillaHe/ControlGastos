@@ -4016,7 +4016,7 @@ function renderAccountGrid() {
     return;
   }
   var grouped = groupAccountsByUsage(accs, formKind);
-  var usage = accountUsageCounts(formKind);
+  var usage = accountUsageScores(formKind);
   var byUsage = accs.slice().sort(function (a, b) {
     var d = (usage[b[0]] || 0) - (usage[a[0]] || 0);
     if (d !== 0) return d;
