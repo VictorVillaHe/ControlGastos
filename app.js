@@ -3839,7 +3839,15 @@ function openForm(kind, editId, dateISO) {
   $('fNewCategory').value = ''; $('fNewCategory').classList.add('hidden');
   if (editId) fillFormForEdit(editId);
   setFormKind(formKind);
-  $('formModal').classList.remove('hidden');
+  var fm = $('formModal');
+  fm.classList.remove('hidden');
+  var fmCard = fm.querySelector('.modal');
+  fm.scrollTop = 0;
+  if (fmCard) fmCard.scrollTop = 0;
+  requestAnimationFrame(function () {
+    fm.scrollTop = 0;
+    if (fmCard) fmCard.scrollTop = 0;
+  });
 }
 /* Abrir el formulario en modo Gasto con fecha (y opcionalmente cuenta) ya
    precargadas (ronda dic 2026 v7). Reutiliza el mecanismo del Calendario
@@ -4001,24 +4009,46 @@ function renderAccountGrid() {
   var grid = $('fAccountGrid');
   var accs = formAccountCandidates();
   var bals = balances();
+  grid.classList.add('acc-compact');
   if (!accs.length) {
     grid.innerHTML = '<p class="muted">No hay cuentas disponibles para este tipo de movimiento.</p>';
     formAccountId = null;
     return;
   }
   var grouped = groupAccountsByUsage(accs, formKind);
+  var usage = accountUsageCounts(formKind);
+  var byUsage = accs.slice().sort(function (a, b) {
+    var d = (usage[b[0]] || 0) - (usage[a[0]] || 0);
+    if (d !== 0) return d;
+    return (a[1].name || '').localeCompare(b[1].name || '');
+  });
   var ordered = [];
   grouped.forEach(function (g) { g.list.forEach(function (kv) { ordered.push(kv); }); });
-  /* Si la cuenta elegida dejó de ser válida con el nuevo filtro, preselecciona la más usada. */
-  if (!formAccountId || !ordered.some(function (kv) { return kv[0] === formAccountId; })) formAccountId = ordered[0][0];
-  var html = '';
-  grouped.forEach(function (g) {
-    html += '<div class="accgrid-group-label"><span>' + accountTypeIcon(g.type) + '</span><span>' + esc(accountTypeLabel(g.type)) + '</span></div>';
-    g.list.forEach(function (kv) {
-      html += '<button type="button" class="' + (kv[0] === formAccountId ? 'sel' : '') + '" onclick="pickFormAccount(\'' + escJsAttr(kv[0]) + '\')">' +
-        '<span class="accgrid-name">' + esc(kv[1].name) + '</span><span class="accgrid-bal">' + fmt(bals[kv[0]] || 0) + '</span></button>';
+  if (!formAccountId || !ordered.some(function (kv) { return kv[0] === formAccountId; })) {
+    formAccountId = byUsage[0][0];
+  }
+  var topChips = byUsage.slice(0, 4);
+  var html = '<div class="acc-picker-wrap">';
+  if (topChips.length > 1) {
+    html += '<div class="acc-quick-row">';
+    topChips.forEach(function (kv) {
+      var isSel = kv[0] === formAccountId;
+      html += '<button type="button" class="acc-quick-chip' + (isSel ? ' sel' : '') + '" onclick="pickFormAccount(\'' + escJsAttr(kv[0]) + '\')">' +
+        '<span class="acc-chip-ic">' + accountTypeIcon(kv[1].type) + '</span>' +
+        '<span class="acc-chip-name">' + esc(kv[1].name) + '</span></button>';
     });
+    html += '</div>';
+  }
+  html += '<select id="fAccountSelect" class="acc-picker-select" aria-label="Cuenta" onchange="pickFormAccount(this.value)">';
+  grouped.forEach(function (g) {
+    html += '<optgroup label="' + esc(accountTypeIcon(g.type) + ' ' + accountTypeLabel(g.type)) + '">';
+    g.list.forEach(function (kv) {
+      var selAttr = kv[0] === formAccountId ? ' selected' : '';
+      html += '<option value="' + esc(kv[0]) + '"' + selAttr + '>' + esc(kv[1].name) + ' (' + esc(fmt(bals[kv[0]] || 0)) + ')</option>';
+    });
+    html += '</optgroup>';
   });
+  html += '</select></div>';
   grid.innerHTML = html;
 }
 function pickFormAccount(id) { formAccountId = id; renderAccountGrid(); }

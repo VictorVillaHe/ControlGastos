@@ -197,7 +197,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="kpis" id="kIntel"></div>
 <div class="insights-grid">
 <div class="ic2 full" style="border:1px solid #4ECDC444">
-  <h3 style="color:#4ECDC4;font-size:.95rem">&#x1F3AF; Velocimetro del Mes — Control de Presupuesto <small>click en categoria para detalle</small></h3>
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--cg-border)"><h3 style="color:var(--cg-accent-hover);font-size:.95rem;margin:0;padding:0;border:none">&#x1F3AF; Veloc&iacute;metro del Mes &mdash; Control de Presupuesto <small>click en categor&iacute;a para detalle</small></h3><div style="display:flex;align-items:center;gap:6px"><label for="budgetSourceMode" style="font-size:.72rem;color:var(--cg-muted)">Base:</label><select id="budgetSourceMode" style="font-size:.74rem;padding:4px 8px"><option value="app">Presupuestos de la App</option><option value="hybrid">App + Prom. hist&oacute;rico</option><option value="hist">Solo Prom. hist&oacute;rico</option></select></div></div>
   <div id="budgetKPIs" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px"></div>
   <div id="paceGauge" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
     <div id="paceChart" style="flex:1;min-width:250px"></div>
@@ -1947,6 +1947,195 @@ function refreshDashboardManual() {
     });
   }
   loadFromControlGastos(null, false);
+})();
+
+
+/* ===== v27: Presupuestos alineados a ControlGastos + Inteligencia completa ===== */
+var CG_BUDGET_MODE_KEY = 'cg_dash_budget_mode';
+
+function getAppBudgetsMap() {
+  var map = {};
+  if (!CG_RAW_PAYLOAD || !CG_RAW_PAYLOAD.budgets) return map;
+  var rawB = CG_RAW_PAYLOAD.budgets;
+  Object.keys(rawB).forEach(function (k) {
+    var entry = rawB[k];
+    var lim = entry && typeof entry.limit === 'number' ? entry.limit : (typeof entry === 'number' ? entry : 0);
+    if (lim > 0) {
+      var cat = k;
+      try { cat = decodeURIComponent(k); } catch (e) {}
+      cat = String(cat).trim();
+      if (cat && cat !== 'Modificar saldo') map[cat] = lim;
+    }
+  });
+  return map;
+}
+
+function getSelectedBudgetMode(hasAppBudgets) {
+  var sel = document.getElementById('budgetSourceMode');
+  var saved = null;
+  try { saved = localStorage.getItem(CG_BUDGET_MODE_KEY); } catch (e) {}
+  var mode = (sel && sel.value) || saved || (hasAppBudgets ? 'app' : 'hist');
+  if (!hasAppBudgets && mode === 'app') mode = 'hist';
+  if (sel && sel.value !== mode) sel.value = mode;
+  return mode;
+}
+
+renderBudgetTracker = function () {
+  var g = ST.rawGastos;
+  var m = ST.monthly;
+  if (!g.length && !Object.keys(getAppBudgetsMap()).length) return;
+
+  var now = new Date();
+  var curM = now.getMonth() + 1, curY = now.getFullYear();
+  var daysInMonth = new Date(curY, curM, 0).getDate();
+  var dayOfMonth = now.getDate();
+  var daysLeft = daysInMonth - dayOfMonth;
+  var pctMonth = (dayOfMonth / daysInMonth * 100);
+
+  var rawP = [];
+  g.forEach(function (r) { var k = r.ano + '-' + (r.mes < 10 ? '0' : '') + r.mes; if (rawP.indexOf(k) < 0) rawP.push(k); });
+  var nMonths = rawP.length || 1;
+
+  var catTotal = {};
+  g.forEach(function (r) { catTotal[r.categoria] = (catTotal[r.categoria] || 0) + r.importe; });
+
+  var curCats = {};
+  g.filter(function (r) { return r.ano === curY && r.mes === curM; }).forEach(function (r) {
+    curCats[r.categoria] = (curCats[r.categoria] || 0) + r.importe;
+  });
+
+  var appBudgets = getAppBudgetsMap();
+  var hasAppBudgets = Object.keys(appBudgets).length > 0;
+  var mode = getSelectedBudgetMode(hasAppBudgets);
+
+  // Build union of relevant categories according to selected mode
+  var catSet = {};
+  if (mode === 'app') {
+    Object.keys(appBudgets).forEach(function (c) { catSet[c] = true; });
+  } else if (mode === 'hybrid') {
+    Object.keys(appBudgets).forEach(function (c) { catSet[c] = true; });
+    Object.keys(curCats).forEach(function (c) { catSet[c] = true; });
+  } else {
+    Object.keys(catTotal).forEach(function (c) { if ((curCats[c] || 0) > 0) catSet[c] = true; });
+  }
+
+  var budgetData = [];
+  Object.keys(catSet).forEach(function (cat) {
+    if (cat === 'Modificar saldo') return;
+    var appLim = appBudgets[cat] || 0;
+    var histAvg = (catTotal[cat] || 0) / nMonths;
+    var budget = 0, src = 'hist';
+    if (mode === 'app') {
+      budget = appLim;
+      src = 'app';
+    } else if (mode === 'hybrid') {
+      if (appLim > 0) { budget = appLim; src = 'app'; }
+      else { budget = histAvg; src = 'hist'; }
+    } else {
+      budget = histAvg;
+      src = 'hist';
+    }
+    var actual = curCats[cat] || 0;
+    if (mode !== 'app' && src === 'hist' && !(budget > 100 && actual > 0)) return;
+    if (budget <= 0) return;
+    var projected = dayOfMonth > 0 ? (actual / dayOfMonth * daysInMonth) : 0;
+    var pct = budget > 0 ? (actual / budget * 100) : 0;
+    var pctProj = budget > 0 ? (projected / budget * 100) : 0;
+    budgetData.push({
+      cat: cat, budget: budget, histAvg: histAvg, actual: actual,
+      projected: projected, pct: pct, pctProj: pctProj, src: src
+    });
+  });
+  budgetData.sort(function (a, b) { return b.pct - a.pct || b.actual - a.actual; });
+
+  var totalBudget = budgetData.reduce(function (s, d) { return s + d.budget; }, 0);
+  var totalActual = budgetData.reduce(function (s, d) { return s + d.actual; }, 0);
+  var totalProjected = budgetData.reduce(function (s, d) { return s + d.projected; }, 0);
+  var overallPct = totalBudget > 0 ? (totalActual / totalBudget * 100) : 0;
+  var overallProjPct = totalBudget > 0 ? (totalProjected / totalBudget * 100) : 0;
+
+  var nGreen = budgetData.filter(function (d) { return d.pct <= 80; }).length;
+  var nYellow = budgetData.filter(function (d) { return d.pct > 80 && d.pct <= 100; }).length;
+  var nRed = budgetData.filter(function (d) { return d.pct > 100; }).length;
+
+  var overallCol = overallPct <= 80 ? '#66bb6a' : overallPct <= 100 ? '#ffb74d' : '#ef5350';
+  var modeTitle = mode === 'app' ? 'Presupuesto App' : (mode === 'hybrid' ? 'App + Histórico' : 'Prom. histórico');
+  document.getElementById('budgetKPIs').innerHTML = [
+    { l: 'Día ' + dayOfMonth + '/' + daysInMonth, v: pctMonth.toFixed(0) + '% del mes', c: '#42a5f5' },
+    { l: 'Gastado', v: fmt(totalActual), c: overallCol },
+    { l: modeTitle, v: fmt(totalBudget), c: '#ffb74d' },
+    { l: 'Proyección fin mes', v: fmt(totalProjected), c: totalProjected > totalBudget ? '#ef5350' : '#66bb6a' },
+    { l: 'En control', v: nGreen + ' categorías', c: '#66bb6a' },
+    { l: 'Precaución', v: nYellow + ' categorías', c: '#ffb74d' },
+    { l: 'Excedidas', v: nRed + ' categorías', c: '#ef5350' }
+  ].map(function (x) {
+    return '<div style="background:#181818;border-radius:8px;padding:8px;text-align:center;border:1px solid #333"><div style="font-size:.6rem;color:#aaa;text-transform:uppercase">' + x.l + '</div><div style="font-size:.95rem;font-weight:700;color:' + x.c + ';margin-top:2px">' + x.v + '</div></div>';
+  }).join('');
+
+  var gaugeCol = overallProjPct <= 90 ? '#66bb6a' : overallProjPct <= 105 ? '#ffb74d' : '#ef5350';
+  var gaugeLabel = overallProjPct <= 90 ? '¡Vas bien!' : overallProjPct <= 105 ? 'Cuidado' : '¡Excedido!';
+  Plotly.newPlot('paceChart', [{
+    type: 'indicator', mode: 'gauge+number', value: overallProjPct,
+    gauge: {
+      axis: { range: [0, Math.max(150, Math.ceil(overallProjPct / 25) * 25)], tickcolor: '#555', dtick: 25 },
+      bar: { color: gaugeCol },
+      steps: [{ range: [0, 80], color: 'rgba(102,187,106,.16)' }, { range: [80, 100], color: 'rgba(255,183,77,.16)' }, { range: [100, Math.max(150, Math.ceil(overallProjPct / 25) * 25)], color: 'rgba(239,83,80,.16)' }],
+      threshold: { line: { color: '#fff', width: 3 }, thickness: 0.8, value: 100 }
+    },
+    number: { font: { color: gaugeCol, size: 28 }, suffix: '%' },
+    title: { text: 'Proyección vs ' + modeTitle, font: { color: '#aaa', size: 11 } }
+  }], { paper_bgcolor: 'transparent', font: { color: '#ccc' }, height: 180, margin: { t: 40, b: 0, l: 20, r: 20 } }, { responsive: true, displayModeBar: false });
+
+  var rem = totalBudget - totalActual;
+  var dailyAllow = daysLeft > 0 ? Math.max(0, rem) / daysLeft : 0;
+  document.getElementById('budgetSummary').innerHTML =
+    '<div style="font-size:.78rem;color:#ccc;line-height:2">' +
+    '<div style="font-size:1.1rem;font-weight:800;color:' + gaugeCol + ';margin-bottom:6px">' + gaugeLabel + '</div>' +
+    'Llevas <b style="color:#ef5350">' + fmt(totalActual) + '</b> de <b style="color:#ffb74d">' + fmt(totalBudget) + '</b> (' + overallPct.toFixed(1) + '%)<br>' +
+    'Al ritmo actual terminarás el mes en <b style="color:' + gaugeCol + '">' + fmt(totalProjected) + '</b><br>' +
+    'Te quedan <b style="color:#42a5f5">' + daysLeft + ' días</b> en el mes' + (dailyAllow > 0 ? ' (disponible: <b>' + fmt(dailyAllow) + '/día</b>)' : '') + '<br>' +
+    (totalProjected <= totalBudget
+      ? '<span style="color:#66bb6a">Puedes gastar hasta <b>' + fmt(Math.max(0, rem)) + '</b> más este mes</span>'
+      : '<span style="color:#ef5350">Proyección <b>' + fmt(totalProjected - totalBudget) + '</b> arriba del presupuesto</span>') +
+    '</div>';
+
+  document.getElementById('budgetRows').innerHTML = budgetData.length ? budgetData.map(function (d) {
+    var col = d.pct <= 80 ? '#66bb6a' : d.pct <= 100 ? '#ffb74d' : '#ef5350';
+    var barW = Math.min(100, d.pct);
+    var projW = Math.min(100, d.pctProj);
+    var badge = d.src === 'app'
+      ? '<span style="font-size:.58rem;padding:1px 5px;border-radius:4px;background:rgba(230,74,25,.2);color:#ff6e40;margin-left:4px">App</span>'
+      : '<span style="font-size:.58rem;padding:1px 5px;border-radius:4px;background:#2a2a2a;color:#aaa;margin-left:4px">Hist.</span>';
+    return '<div class="budget-row" onclick="openDrill(\'' + d.cat.replace(/'/g, "\\'") + ' (este mes)\',ST.rawGastos.filter(function(r){return r.categoria===\'' + d.cat.replace(/'/g, "\\'") + '\'&&r.ano===' + curY + '&&r.mes===' + curM + '}).sort(function(a,b){return b.fecha>a.fecha?1:-1}))">' +
+      '<div class="budget-cat" title="' + d.cat + (d.histAvg > 0 ? ' · Prom. histórico: ' + fmt(d.histAvg) : '') + '">' + d.cat + badge + '</div>' +
+      '<div class="budget-bar-wrap">' +
+        '<div class="budget-bar" style="width:' + barW + '%;background:' + col + ';display:flex;align-items:center;justify-content:flex-end;padding-right:5px;font-size:.62rem;color:#121212;font-weight:700">' + (barW > 18 ? fmt(d.actual) : '') + '</div>' +
+        '<div class="budget-bar-proj" style="left:' + projW + '%"></div>' +
+      '</div>' +
+      '<div class="budget-val" style="color:' + col + '">' + fmt(d.actual) + '</div>' +
+      '<div class="budget-bud">' + fmt(d.budget) + '</div>' +
+      '<div class="budget-pct" style="background:' + col + '22;color:' + col + '">' + d.pct.toFixed(0) + '%</div>' +
+    '</div>';
+  }).join('') : '<p style="color:#aaa;font-size:.8rem;padding:12px 0">No hay categorías con presupuesto configurado aún.</p>';
+
+  // Also align "Presupuesto vs Real (Top Categorias)" card right below with App budgets when available
+  var bvaEl = document.getElementById('budgetVsActual');
+  if (bvaEl && budgetData.length) {
+    bvaEl.innerHTML = budgetData.slice(0, 8).map(function (d) {
+      var col = d.pct > 100 ? '#ef5350' : d.pct > 80 ? '#ffb74d' : '#66bb6a';
+      return '<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:.72rem"><span style="color:#eee">' + d.cat + '</span><span style="color:' + col + ';font-weight:700">' + fmt(d.actual) + ' / ' + fmt(d.budget) + ' (' + d.pct.toFixed(0) + '%)</span></div><div class="mini-bar"><div style="width:' + Math.min(100, d.pct) + '%;background:' + col + '"></div></div></div>';
+    }).join('');
+  }
+};
+
+(function wireBudgetSourceMode() {
+  var sel = document.getElementById('budgetSourceMode');
+  if (!sel) return;
+  sel.addEventListener('change', function () {
+    try { localStorage.setItem(CG_BUDGET_MODE_KEY, sel.value); } catch (e) {}
+    renderBudgetTracker();
+  });
+  if (CG_RAW_PAYLOAD) renderBudgetTracker();
 })();
 
 </script>

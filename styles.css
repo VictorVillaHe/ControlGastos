@@ -776,3 +776,24 @@ body.dark .accgroup .accgroup-rows {
   margin-top: 8px; padding-top: 4px;
 }
 .accgrid-group-label:first-child { margin-top: 0; padding-top: 0; }
+
+/* v27: Selector de cuenta compacto (chips rápidos + desplegable agrupado por tipo) */
+.accgrid.acc-compact { display: block; }
+.acc-picker-wrap { display: flex; flex-direction: column; gap: 8px; }
+.acc-quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.acc-quick-chip {
+  flex: 1 1 auto; min-width: 0; max-width: 100%;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 7px 10px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--card); color: var(--text); font-size: 12px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.acc-quick-chip.sel { border-color: var(--accent); background: #fbe9e2; color: #333; font-weight: 700; }
+body.dark .acc-quick-chip.sel { background: #4a2318; color: #fff; }
+.acc-chip-ic { font-size: 13px; flex-shrink: 0; }
+.acc-chip-name { overflow: hidden; text-overflow: ellipsis; }
+.acc-picker-select {
+  width: 100%; padding: 11px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); color: var(--text); font-size: 14px; font-weight: 600;
+}
+.acc-picker-select:focus { outline: none; border-color: var(--accent); }
