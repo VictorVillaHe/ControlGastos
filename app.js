@@ -1014,6 +1014,12 @@ function attachPersonalTxDelta(base) {
   if (fbDb.query && fbDb.orderByChild && fbDb.startAt && fbDb.onChildAdded && fbDb.onChildChanged) {
     var since = Math.max(0, (lastSyncAt || lastFullSyncAt || Date.now()) - 120000);
     var q = fbDb.query(txRef, fbDb.orderByChild('updatedAt'), fbDb.startAt(since));
+    var deltaFlushTimer = null;
+    var flushDelta = function () {
+      deltaFlushTimer = null;
+      persistColl(base + '/transactions');
+      render();
+    };
     var applyDelta = function (snap) {
       var id = snap.key, r = snap.val();
       if (!id || !r || typeof r !== 'object') return;
@@ -1022,8 +1028,7 @@ function attachPersonalTxDelta(base) {
       var l = transactions[id];
       if (l && recordUpdatedAt(l) > recordUpdatedAt(r)) return;
       transactions[id] = r;
-      persistColl(base + '/transactions');
-      render();
+      if (!deltaFlushTimer) deltaFlushTimer = setTimeout(flushDelta, 80);
     };
     var unsub1 = fbDb.onChildAdded(q, applyDelta);
     var unsub2 = fbDb.onChildChanged(q, applyDelta);
@@ -1147,7 +1152,7 @@ async function forceFullSync() {
     attachPersonalDeletedDelta(base);
     if (currentWalletId !== 'personal') {
       detachWalletListener(currentWalletId);
-      attachWalletListener(currentWalletId);
+      attachWalletListener(currentWalletId, true);
     }
     showToast('Todo sincronizado con Firebase', 'ok');
   } finally {
@@ -1224,41 +1229,163 @@ function attachListeners() {
     renderWalletSelect(); render();
   });
 }
-function attachWalletListener(wid) {
+var walletFullSyncMap = {};
+
+function cleanupRemovedWallet(wid) {
+  detachWalletListener(wid);
+  delete walletData[wid];
+  delete myWallets[wid];
+  if (currentWalletId === wid) currentWalletId = 'personal';
+  idbDelete('collections', 'wallets/' + wid);
+  if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
+  renderWalletSelect();
+  render();
+}
+
+function attachWalletListener(wid, forceFull) {
   if (walletListeners[wid]) return;
+  if (!fbDb || !db) return;
   activeWalletListenerId = wid;
-  walletData[wid] = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
-  var unsub = fbDb.onValue(fbDb.ref(db, 'wallets/' + wid), function (s) {
-    var d = s.val();
-    if (!d) {
-      /* Cartera eliminada remotamente */
-      detachWalletListener(wid);
-      delete walletData[wid];
-      delete myWallets[wid];
-      if (currentWalletId === wid) currentWalletId = 'personal';
-      idbDelete('collections', 'wallets/' + wid);
-      if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
-      renderWalletSelect(); render();
-      return;
-    }
-    walletData[wid] = mergeWallet(wid, d);
-    persistColl('wallets/' + wid);
-    ensureCategoriesSeeded();
-    generateRecurring(wid);
-    renderWalletSelect(); render();
-  }, function (err) {
+  var base = 'wallets/' + wid;
+  walletData[wid] = walletData[wid] || { name: '', ownerUid: '', members: {}, accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {}, favorites: {} };
+  var unsubs = [];
+  var disposed = false;
+  var flushTimer = null;
+  var scheduleWalletFlush = function () {
+    if (disposed || flushTimer) return;
+    flushTimer = setTimeout(function () {
+      flushTimer = null;
+      if (disposed || !walletData[wid]) return;
+      persistColl(base);
+      renderWalletSelect();
+      render();
+    }, 80);
+  };
+  var handlePermErr = function (err) {
     console.warn('Sin acceso a cartera ' + wid + ':', err && (err.message || err.code || err));
     if (err && (err.code === 'PERMISSION_DENIED' || /permission_denied/i.test(String(err)))) {
-      detachWalletListener(wid);
-      delete walletData[wid];
-      delete myWallets[wid];
-      if (currentWalletId === wid) currentWalletId = 'personal';
-      idbDelete('collections', 'wallets/' + wid);
-      if (currentUser) persistColl('users/' + currentUser.uid + '/myWallets');
-      renderWalletSelect(); render();
+      cleanupRemovedWallet(wid);
     }
-  });
-  walletListeners[wid] = typeof unsub === 'function' ? unsub : true;
+  };
+
+  /* v31: 1) Catálogos y metadatos por lectura única get() (sin bajar receipts ni transactions_archive) */
+  Promise.all([
+    fbDb.get(fbDb.ref(db, base + '/name')),
+    fbDb.get(fbDb.ref(db, base + '/ownerUid')),
+    fbDb.get(fbDb.ref(db, base + '/members')),
+    fbDb.get(fbDb.ref(db, base + '/budgets')),
+    fbDb.get(fbDb.ref(db, base + '/categories')),
+    fbDb.get(fbDb.ref(db, base + '/recurring')),
+    fbDb.get(fbDb.ref(db, base + '/favorites'))
+  ]).then(function (snaps) {
+    if (disposed) return;
+    var name = snaps[0].val();
+    var ownerUid = snaps[1].val();
+    if (!name && !ownerUid) {
+      cleanupRemovedWallet(wid);
+      return;
+    }
+    var cur = walletData[wid] || {};
+    cur.name = name || cur.name || '';
+    cur.ownerUid = ownerUid || cur.ownerUid || '';
+    cur.members = snaps[2].val() || cur.members || {};
+    cur.budgets = mergeCollection(base + '/budgets', cur.budgets || {}, snaps[3].val() || {});
+    cur.categories = mergeCollection(base + '/categories', cur.categories || {}, snaps[4].val() || {});
+    cur.recurring = mergeCollection(base + '/recurring', cur.recurring || {}, snaps[5].val() || {});
+    cur.favorites = mergeCollection(base + '/favorites', cur.favorites || {}, snaps[6].val() || {});
+    walletData[wid] = cur;
+    persistColl(base);
+    ensureCategoriesSeeded();
+    generateRecurring(wid);
+    renderWalletSelect();
+    render();
+  }).catch(handlePermErr);
+
+  /* v31: 2) Cuentas en vivo (nodo pequeño, necesario para saldos inmediatos) */
+  var uAcc = fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) {
+    if (disposed || !walletData[wid]) return;
+    walletData[wid].accounts = mergeCollection(base + '/accounts', walletData[wid].accounts || {}, s.val() || {});
+    scheduleWalletFlush();
+  }, handlePermErr);
+  if (typeof uAcc === 'function') unsubs.push(uAcc);
+
+  /* v31: 3) Movimientos y borrados con sincronización delta (orderByChild('updatedAt') + startAt) */
+  var attachTxAndDeletedDelta = function () {
+    if (disposed) return;
+    var txRef = fbDb.ref(db, base + '/transactions');
+    if (fbDb.query && fbDb.orderByChild && fbDb.startAt && fbDb.onChildAdded && fbDb.onChildChanged) {
+      var since = Math.max(0, (walletFullSyncMap[wid] || lastSyncAt || Date.now()) - 120000);
+      var qTx = fbDb.query(txRef, fbDb.orderByChild('updatedAt'), fbDb.startAt(since));
+      var applyWTx = function (snap) {
+        if (disposed || !walletData[wid]) return;
+        var id = snap.key, r = snap.val();
+        if (!id || !r || typeof r !== 'object') return;
+        var tomb = tombstones[tombKey(base + '/transactions', id)] || 0;
+        if (tomb && tomb >= recordUpdatedAt(r)) return;
+        walletData[wid].transactions = walletData[wid].transactions || {};
+        var l = walletData[wid].transactions[id];
+        if (l && recordUpdatedAt(l) > recordUpdatedAt(r)) return;
+        walletData[wid].transactions[id] = r;
+        scheduleWalletFlush();
+      };
+      var u1 = fbDb.onChildAdded(qTx, applyWTx, handlePermErr);
+      var u2 = fbDb.onChildChanged(qTx, applyWTx, handlePermErr);
+      if (typeof u1 === 'function') unsubs.push(u1);
+      if (typeof u2 === 'function') unsubs.push(u2);
+    } else {
+      var uAll = fbDb.onValue(txRef, function (s) {
+        if (disposed || !walletData[wid]) return;
+        walletData[wid].transactions = mergeCollection(base + '/transactions', walletData[wid].transactions || {}, s.val() || {});
+        scheduleWalletFlush();
+      }, handlePermErr);
+      if (typeof uAll === 'function') unsubs.push(uAll);
+    }
+
+    if (fbDb.query && fbDb.orderByValue && fbDb.startAt && fbDb.onChildAdded) {
+      var sinceDel = Math.max(0, (walletFullSyncMap[wid] || lastSyncAt || Date.now()) - 60000);
+      var qDel = fbDb.query(fbDb.ref(db, base + '/deleted'), fbDb.orderByValue(), fbDb.startAt(sinceDel));
+      var applyWDel = function (snap) {
+        if (disposed || !walletData[wid] || !walletData[wid].transactions) return;
+        var txId = snap.key;
+        var delAt = +snap.val() || Date.now();
+        if (!txId || !walletData[wid].transactions[txId]) return;
+        if (recordUpdatedAt(walletData[wid].transactions[txId]) > delAt) return;
+        delete walletData[wid].transactions[txId];
+        delete receiptCache[base + '/receipts/' + txId];
+        tombstones[base + '/transactions|' + txId] = delAt;
+        metaPut('tombstones', tombstones);
+        scheduleWalletFlush();
+      };
+      var ud1 = fbDb.onChildAdded(qDel, applyWDel);
+      var ud2 = fbDb.onChildChanged ? fbDb.onChildChanged(qDel, applyWDel) : null;
+      if (typeof ud1 === 'function') unsubs.push(ud1);
+      if (typeof ud2 === 'function') unsubs.push(ud2);
+    }
+  };
+
+  var lastWFull = walletFullSyncMap[wid] || 0;
+  var hasCachedTxs = walletData[wid] && walletData[wid].transactions && Object.keys(walletData[wid].transactions).length > 0;
+  var isFresh = !forceFull && hasCachedTxs && lastWFull > 0 && (Date.now() - lastWFull) < FULL_SYNC_TTL_MS;
+  if (isFresh) {
+    attachTxAndDeletedDelta();
+  } else {
+    fbDb.get(fbDb.ref(db, base + '/transactions')).then(function (snap) {
+      if (disposed || !walletData[wid]) return;
+      walletData[wid].transactions = mergeCollection(base + '/transactions', walletData[wid].transactions || {}, snap.val() || {});
+      walletFullSyncMap[wid] = Date.now();
+      persistColl(base);
+      generateRecurring(wid);
+      render();
+      attachTxAndDeletedDelta();
+    }).catch(handlePermErr);
+  }
+
+  walletListeners[wid] = function () {
+    disposed = true;
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+    unsubs.forEach(function (u) { try { u(); } catch (e) { /* noop */ } });
+    unsubs.length = 0;
+  };
 }
 
 /* ---------- Categorías gestionadas (ronda dic 2026, punto 1) ----------
@@ -4575,13 +4702,42 @@ function syncDashboardPayload() {
   var wName = currentWalletId === 'personal'
     ? 'Mi cartera'
     : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
+  var rawAccs = curAccounts();
+  var slimAccs = {};
+  Object.keys(rawAccs).forEach(function (id) {
+    var a = rawAccs[id];
+    if (!a) return;
+    slimAccs[id] = {
+      name: a.name || id,
+      type: a.type || 'other',
+      visible: a.visible !== false,
+      includeInTotal: a.includeInTotal !== false
+    };
+  });
+  var rawTxs = curTransactions();
+  var slimTxs = {};
+  Object.keys(rawTxs).forEach(function (id) {
+    var t = rawTxs[id];
+    if (!t || !t.date) return;
+    var row = {
+      date: String(t.date).slice(0, 10),
+      type: t.type || 'expense',
+      category: t.category || 'General',
+      amount: +t.amount || 0,
+      accountId: t.accountId || ''
+    };
+    if (t.subcategory) row.subcategory = t.subcategory;
+    if (t.description) row.description = t.description;
+    if (t.note) row.note = t.note;
+    slimTxs[id] = row;
+  });
   var payload = {
     generatedAt: Date.now(),
     walletId: currentWalletId,
     walletName: wName,
     currency: profile.currency || 'MXN',
-    accounts: cleanForStore(curAccounts()),
-    transactions: cleanForStore(curTransactions()),
+    accounts: slimAccs,
+    transactions: slimTxs,
     budgets: cleanForStore(curBudgets()),
     balances: balances()
   };
@@ -4610,7 +4766,7 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=29', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=31', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
   }
