@@ -287,17 +287,27 @@ function configMissing() {
 function loginGoogle() {
   if (!auth || !fbAuth) return;
   var p = new fbAuth.GoogleAuthProvider();
-  var go = function () {
+  p.setCustomParameters({ prompt: 'select_account' });
+  $('loginMsg').textContent = 'Abriendo Google...';
+  var goRedirect = function () {
+    $('loginMsg').textContent = 'Redirigiendo a Google...';
     fbAuth.signInWithRedirect(auth, p).catch(function (e2) {
       $('loginMsg').textContent = 'No se pudo iniciar sesión: ' + (e2.message || e2.code || e2);
     });
   };
-  var ios = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (ios) { $('loginMsg').textContent = 'Abriendo Google... volverás a la app al terminar.'; return go(); }
+  /* v30: usar signInWithPopup primero también en iPhone/iPad, porque Safari ITP
+     bloquea las cookies de terceros en signInWithRedirect cross-origin (GitHub Pages -> firebaseapp.com). */
   fbAuth.signInWithPopup(auth, p).catch(function (e) {
-    if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/internal-error' ||
-        e.code === 'auth/operation-not-supported' || e.code === 'auth/web-storage-unsupported')) return go();
-    $('loginMsg').textContent = 'No se pudo iniciar sesión: ' + (e.message || e.code || e);
+    if (!e) return;
+    if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') {
+      $('loginMsg').textContent = 'Inicio de sesión cancelado. Intenta de nuevo.';
+      return;
+    }
+    if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment' ||
+        e.code === 'auth/operation-not-supported') {
+      return goRedirect();
+    }
+    $('loginMsg').textContent = 'No se pudo iniciar sesión con Google (' + (e.code || e.message || e) + '). Si estás en iPhone, prueba abrir en Safari o usar correo y contraseña.';
   });
 }
 function loginEmail() {

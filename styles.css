@@ -98,7 +98,8 @@ input, select, textarea { font-family: inherit; font-size: 15px; }
   white-space: nowrap;
 }
 .bottomnav button.active { color: var(--accent); font-weight: 700; }
-.bottomnav button .ic { display: block; font-size: 20px; line-height: 1.1; }
+.bottomnav button .ic { display: flex; align-items: center; justify-content: center; height: 22px; margin-bottom: 2px; }
+.bottomnav button .ic svg { width: 20px; height: 20px; display: block; }
 
 /* Botón + flotante */
 .fab {
