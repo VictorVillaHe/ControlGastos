@@ -11,6 +11,13 @@
 <script src="./firebase-config.js"></script>
 </head>
 <body>
+<!-- v32 (C8): splash de arranque frío. Login y app nacen ocultos, así que
+     sin esto se veía una pantalla en blanco hasta resolver la sesión.
+     app.js lo oculta (hideBootSplash) cuando pinta por primera vez. -->
+<div id="bootSplash" role="status" aria-label="Cargando ControlGastos" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-family:system-ui,sans-serif;color:#666;background:#f4f4f4">
+  <div style="font-size:22px;font-weight:700;color:#333">ControlGastos</div>
+  <div>Cargando tus gastos…</div>
+</div>
 <!-- ============ LOGIN (bloquea la app) ============ -->
 <div id="loginScreen" class="loginwrap hidden">
   <h1>ControlGastos</h1>
@@ -18,7 +25,9 @@
   <div id="configWarn" class="configwarn hidden">Falta configurar Firebase: pega tu configuración en firebase-config.js</div>
   <div class="card">
     <button id="btnGoogle" class="btn blue" type="button">Entrar con Google</button>
+    <label for="loginEmail" class="sr-only">Correo electrónico</label>
     <input id="loginEmail" type="email" placeholder="Correo electrónico" autocomplete="email">
+    <label for="loginPass" class="sr-only">Contraseña (mín. 6 caracteres)</label>
     <input id="loginPass" type="password" placeholder="Contraseña (mín. 6 caracteres)" autocomplete="current-password">
     <button id="btnEmail" class="btn" type="button">Entrar con correo</button>
     <button id="btnRegister" class="btn ghost" type="button">Crear cuenta</button>
@@ -165,7 +174,7 @@
     </div>
     <div class="field">
       <label for="fPhoto">Foto (opcional)</label>
-      <input id="fPhoto" type="file" accept="image/*" capture="environment">
+      <input id="fPhoto" type="file" accept="image/*">
       <img id="fPhotoPreview" class="hidden" alt="Foto del movimiento" style="max-width:100%;border-radius:8px;margin-top:8px">
     </div>
     <div class="field">
@@ -275,6 +284,7 @@
       </div>
     </div>
     <p class="small">Usa <b>Tab</b> para pasar entre celdas y <b>Enter</b> en Nota para agregar otra fila. Las filas sin importe se ignoran.</p>
+    <p class="small">Pegar Excel: 7 columnas (Fecha | Tipo | Cuenta | Categoría | Subcategoría | Importe | Nota), o compacto (Fecha | Categoría | Importe | Nota), o 2 columnas (Nota | Importe — la primera columna es la nota, no la categoría). Fechas en AAAA-MM-DD o DD/MM/AAAA. Máximo 500 filas por pegado.</p>
     <div class="qt-wrap">
       <table class="qt-table">
         <thead>

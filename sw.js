@@ -3,10 +3,12 @@
    en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
    detecta la actualización y los dispositivos que ya abrieron la app se
    quedan para siempre con la versión vieja en caché (eso pasó con v2). */
-var CACHE_NAME = 'controlgastos-v31';
+var CACHE_NAME = 'controlgastos-v32';
+var PLOTLY_CACHE = 'controlgastos-plotly-v32';
 var ASSETS = [
   './',
   './index.html',
+  './dashboard.html',
   './firebase-config.js',
   './app.js',
   './styles.css',
@@ -21,6 +23,10 @@ var ASSETS = [
    de la primera instalación. Se guarda con cache-first la primera vez que
    se descarga (a través del SW, es decir, desde la segunda apertura). */
 var FIREBASE_CDN = 'https://www.gstatic.com/firebasejs/13.4.0/';
+/* v32 (G7): Plotly viene de CDN y el Dashboard debe funcionar sin internet.
+   Se cachea en tiempo de ejecución con stale-while-revalidate en su propia
+   caché versionada (no se mete el .js de ~1 MB en el repo). */
+var PLOTLY_CDN = 'https://cdn.plot.ly/';
 
 self.addEventListener('install', function (event) {
   event.waitUntil(
@@ -39,7 +45,7 @@ self.addEventListener('install', function (event) {
 self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
-      return Promise.all(keys.filter(function (k) { return k !== CACHE_NAME; }).map(function (k) { return caches.delete(k); }));
+      return Promise.all(keys.filter(function (k) { return k !== CACHE_NAME && k !== PLOTLY_CACHE; }).map(function (k) { return caches.delete(k); }));
     }).then(function () {
       return self.clients.claim();
     })
@@ -57,6 +63,23 @@ function offlineFallback() {
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
   var url = event.request.url;
+  if (url.indexOf(PLOTLY_CDN) === 0) {
+    // Plotly (CDN): stale-while-revalidate en su propia caché. Si hay copia
+    // guardada se sirve al instante y se revalida en segundo plano; si no
+    // hay copia y no hay red, cae al 503 y el Dashboard avisa sin romperse.
+    event.respondWith(
+      caches.open(PLOTLY_CACHE).then(function (cache) {
+        return cache.match(event.request).then(function (cached) {
+          var net = fetch(event.request).then(function (resp) {
+            if (resp && resp.ok) cache.put(event.request, resp.clone());
+            return resp;
+          }).catch(function () { return cached || offlineFallback(); });
+          return cached || net;
+        });
+      })
+    );
+    return;
+  }
   if (url.indexOf(FIREBASE_CDN) === 0) {
     event.respondWith(
       caches.match(event.request).then(function (cached) {

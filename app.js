@@ -165,7 +165,8 @@ if (theme === 'dark') document.body.classList.add('dark');
    actualización): solo estado de la INTERFAZ en localStorage (clave
    'cg_ui_state'), nunca datos — los datos viven en IndexedDB/Firebase y no
    se tocan. Al cargar se restaura la pestaña y la vista abierta dentro de
-   ella; si algo guardado ya no es válido (p. ej. se borró la cuenta del
+   ella; desde v32 (M17) también el modo/año de presupuestos, la cartera
+   activa y el texto de búsqueda. Si algo guardado ya no es válido (p. ej. se borró la cuenta del
    detalle) se ignora y se usa el valor por defecto. La posición de scroll
    se restaura tras el primer pintado con datos (ver restorePendingScroll).
    NO se restaura: el sheet del día del Calendario (calDay), los modales
@@ -185,6 +186,8 @@ function saveUIState() {
       accountsView: accountsView, detailAccId: detailAccId, detailTab: detailTab,
       detailMonth: detailMonth, detailYear: detailYear,
       moreView: moreView, catKindView: catKindView,
+      budgetMode: budgetMode, budgetYear: budgetYear,
+      currentWalletId: currentWalletId, searchQuery: searchQuery,
       scrollY: window.scrollY || 0
     }));
   } catch (e) { /* sin almacenamiento: la app sigue igual, solo no recuerda */ }
@@ -216,6 +219,21 @@ function restoreUIState() {
   if (typeof s.detailYear === 'string' && /^\d{4}$/.test(s.detailYear)) detailYear = s.detailYear;
   if (['main', 'categories', 'wallets'].indexOf(s.moreView) >= 0) moreView = s.moreView;
   if (s.catKindView === 'expense' || s.catKindView === 'income') catKindView = s.catKindView;
+  /* v32 (M17): también se restauran modo/año de presupuestos, cartera activa
+     y búsqueda. La cartera se valida después contra myWallets
+     (renderWalletSelect / listener de myWallets vuelven a 'personal' si ya
+     no existe), así que aquí basta con aceptar un string no vacío. */
+  if (s.budgetMode === 'month' || s.budgetMode === 'year') budgetMode = s.budgetMode;
+  if (typeof s.budgetYear === 'string' && /^\d{4}$/.test(s.budgetYear) &&
+      +s.budgetYear >= 2000 && +s.budgetYear <= 2100) budgetYear = s.budgetYear;
+  if (typeof s.currentWalletId === 'string' && s.currentWalletId) {
+    currentWalletId = s.currentWalletId;
+    /* renderWalletSelect lee primero el <input hidden> #walletSelect, cuyo
+       valor inicial en el HTML es "personal": si no se sincroniza aquí, el
+       valor del HTML ganaría a la cartera restaurada. */
+    if ($('walletSelect')) $('walletSelect').value = s.currentWalletId;
+  }
+  if (typeof s.searchQuery === 'string') searchQuery = s.searchQuery;
   /* Un detalle de cuenta sin cuenta no tiene sentido (y renderAccountDetail
      ya vuelve solo a la lista si la cuenta ya no existe). */
   if (accountsView === 'detail' && !detailAccId) accountsView = 'list';
@@ -285,26 +303,40 @@ function configMissing() {
 
 /* ---------- Firebase ---------- */
 function loginGoogle() {
-  if (!auth || !fbAuth) return;
+  /* v32 (M15): si el SDK aún no terminó de cargar, no salir en silencio:
+     el botón queda "muerto" sin explicar nada. */
+  if (!auth || !fbAuth) {
+    var lm0 = $('loginMsg');
+    if (lm0) lm0.textContent = 'Cargando… inténtalo de nuevo.';
+    return;
+  }
   var p = new fbAuth.GoogleAuthProvider();
   p.setCustomParameters({ prompt: 'select_account' });
   $('loginMsg').textContent = 'Abriendo Google...';
   var goRedirect = function () {
     $('loginMsg').textContent = 'Redirigiendo a Google...';
     fbAuth.signInWithRedirect(auth, p).catch(function (e2) {
-      $('loginMsg').textContent = 'No se pudo iniciar sesión: ' + (e2.message || e2.code || e2);
+      $('loginMsg').textContent = 'No se pudo iniciar sesión con Google (' + (e2.code || e2.message || e2) + '). Revisa tu conexión o usa correo y contraseña.';
     });
   };
   /* v30: usar signInWithPopup primero también en iPhone/iPad, porque Safari ITP
      bloquea las cookies de terceros en signInWithRedirect cross-origin (GitHub Pages -> firebaseapp.com). */
   fbAuth.signInWithPopup(auth, p).catch(function (e) {
-    if (!e) return;
+    /* v32 (M15): un rechazo sin objeto de error también dejaba el botón sin
+       mensaje; cualquier fallo termina con algo accionable en loginMsg. */
+    if (!e) { $('loginMsg').textContent = 'No se pudo iniciar sesión con Google. Inténtalo de nuevo o usa correo y contraseña.'; return; }
     if (e.code === 'auth/popup-closed-by-user' || e.code === 'auth/cancelled-popup-request') {
       $('loginMsg').textContent = 'Inicio de sesión cancelado. Intenta de nuevo.';
       return;
     }
+    /* v32 (M15): más errores caen al redirect (antes solo 3 códigos). En la
+       PWA de iPhone el popup puede fallar de estas formas y el redirect es
+       la vía que queda; si el redirect también falla, su catch deja el
+       mensaje accionable. */
     if (e.code === 'auth/popup-blocked' || e.code === 'auth/operation-not-supported-in-this-environment' ||
-        e.code === 'auth/operation-not-supported') {
+        e.code === 'auth/operation-not-supported' ||
+        e.code === 'auth/network-request-failed' || e.code === 'auth/unauthorized-domain' ||
+        e.code === 'auth/web-storage-unsupported') {
       return goRedirect();
     }
     $('loginMsg').textContent = 'No se pudo iniciar sesión con Google (' + (e.code || e.message || e) + '). Si estás en iPhone, prueba abrir en Safari o usar correo y contraseña.';
@@ -358,17 +390,39 @@ function logout() {
   if (auth && fbAuth) fbAuth.signOut(auth).catch(function () { /* noop */ });
 }
 
+var firebaseInitStarted = false; /* v32 (M13): initFirebase solo arranca una vez */
+/* v32 (M14): rechaza si la promesa no resuelve en `ms`. */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise(function (_, rej) { setTimeout(function () { rej(new Error((label || 'Operación') + ' no respondió en 12 s')); }, ms); })
+  ]);
+}
+/* v32 (C8): oculta el splash de arranque cuando la app pinta por primera
+   vez (se llama desde setLoggedIn y desde el primer render con datos). */
+var bootSplashHidden = false;
+function hideBootSplash() {
+  if (bootSplashHidden) return;
+  bootSplashHidden = true;
+  var el = $('bootSplash');
+  if (el) el.classList.add('hidden');
+}
+
 async function initFirebase() {
-  if (fbReady) return;
+  if (fbReady || firebaseInitStarted) return; /* v32 (M13): un solo arranque de Firebase */
+  firebaseInitStarted = true;
   if (configMissing()) {
     $('configWarn').classList.remove('hidden');
     $('loginMsg').textContent = 'Falta configurar Firebase: pega tu configuración en firebase-config.js';
     return;
   }
   try {
-    var a = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js');
-    var b = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js');
-    var c = await import('https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js');
+    /* v32 (M14): timeout sobre el import() dinámico del SDK. Sin esto,
+       con red muy lenta o CDN inaccesible la app quedaba muerta sin
+       mensaje: el import() colgado nunca llegaba al catch. */
+    var a = await withTimeout(import('https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js'), 12000, 'SDK de Firebase (app)');
+    var b = await withTimeout(import('https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js'), 12000, 'SDK de Firebase (auth)');
+    var c = await withTimeout(import('https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js'), 12000, 'SDK de Firebase (database)');
     fbDb = c; fbAuth = b;
     var app;
     try { app = a.initializeApp(window.FIREBASE_CONFIG); } catch (e2) { app = a.getApp(); }
@@ -417,12 +471,28 @@ async function initFirebase() {
     }, 12000);
     try { await b.getRedirectResult(auth); } catch (e) {
       console.warn('Resultado de redirección:', e);
-      if (!currentUser) { $('loginMsg').textContent = 'Error al volver de Google: ' + (e.message || e.code || e); setLoggedIn(false); }
+      /* v32 (C9): no mostrar el error ni cerrar la sesión todavía.
+         onAuthStateChanged es asíncrono y puede resolver la sesión un
+         instante después; solo se muestra el error si, pasados 2 s,
+         sigue sin haber usuario y la autenticación ya resolvió. */
+      var redirectErr = e;
+      setTimeout(function () {
+        if (!currentUser && authDone) {
+          $('loginMsg').textContent = 'Error al volver de Google: ' + (redirectErr.message || redirectErr.code || redirectErr);
+          setLoggedIn(false);
+        }
+      }, 2000);
     }
   } catch (e) {
     /* Sin red (o sin SDK en caché): entrar con la última sesión y lo local. */
     enterOfflineMode().then(function (ok) {
-      if (!ok) { $('loginMsg').textContent = 'No se pudo iniciar Firebase: ' + (e.message || e); setLoggedIn(false); }
+      if (!ok) {
+        var msg = (e && /no respondió en 12 s/.test(String(e.message || '')))
+          ? 'Firebase no respondió en 12 segundos. Revisa tu conexión y recarga la página.'
+          : 'No se pudo iniciar Firebase: ' + (e.message || e);
+        $('loginMsg').textContent = msg;
+        setLoggedIn(false);
+      }
     });
   }
 }
@@ -462,6 +532,15 @@ var idb = null, idbReady = false, idbOpenPromise = null;
 var outboxCount = 0, syncing = false, flushing = false, flushAgain = false, lastSyncAt = 0;
 var localLoaded = false, memOutbox = [];
 var tombstones = {}; /* 'colección|id' -> fecha de borrado (ms) */
+/* v32 (G2): la cola ya no se atasca en el primer fallo. Un ítem con error
+   permanente (p. ej. PERMISSION_DENIED) va directo a cuarentena; uno con
+   error transitorio reintenta hasta MAX_OUTBOX_ATTEMPTS y luego también se
+   cuarentena. La cuarentena (deadLetter) vive en meta de IndexedDB y se
+   puede ver y descartar desde la píldora de sincronización. */
+var MAX_OUTBOX_ATTEMPTS = 3;
+var MAX_OUTBOX_ITEMS = 500;
+var deadLetter = []; /* [{entry, error, quarantinedAt}] */
+var memberPendingWallets = {}; /* v32 (M10): wid -> true si hay una op de miembros pendiente */
 function idbReq(req) {
   return new Promise(function (res, rej) {
     req.onsuccess = function () { res(req.result); };
@@ -509,6 +588,41 @@ function addTombstone(coll, id) {
 function recordUpdatedAt(rec) {
   if (!rec || typeof rec !== 'object') return 0;
   return rec.updatedAt || rec.createdAt || 0;
+}
+/* v32 (C7): poda segura de tombstones. Solo se podan los más viejos que el
+   TTL de full sync (15 días) Y ya cubiertos por un full sync posterior
+   (ts <= lastFullSyncAt): un full sync ya incorporó ese borrado, así que
+   ningún snapshot puede resucitarlo. Los tombstones remotos en
+   `deleted/` NO se tocan aquí: otro dispositivo aún puede necesitarlos. */
+function pruneTombstones() {
+  if (!lastFullSyncAt) return;
+  var cutoff = Date.now() - FULL_SYNC_TTL_MS;
+  var changed = false;
+  Object.keys(tombstones).forEach(function (k) {
+    var ts = tombstones[k] || 0;
+    if (ts < cutoff && ts <= lastFullSyncAt) { delete tombstones[k]; changed = true; }
+  });
+  if (changed) metaPut('tombstones', tombstones);
+}
+/* v32 (G4): sello de tiempo del servidor para lo que se sube a Firebase.
+   El conflicto entre dispositivos se decidía solo con Date.now() local:
+   un reloj adelantado/atrasado podía perder deltas o ganar conflictos
+   que no le tocaban. Donde el SDK lo permite, el updatedAt que viaja a
+   Firebase es ServerValue.TIMESTAMP (el servidor pone su hora al
+   escribir); el estado LOCAL sigue usando Date.now() para ordenar y
+   comparar sin esperar a la red. LÍMITE QUE QUEDA: la comparación local
+   (mergeCollection, deltas, lastSyncAt) sigue usando el reloj del
+   dispositivo; la ventana delta de 120 s / 60 s absorbe desfases
+   pequeños, pero un desfase mayor de minutos aún puede retrasar un delta
+   hasta el próximo full sync (15 días). No se reescribió el sync. */
+function serverTimestampOrNow() {
+  try {
+    if (fbDb && typeof fbDb.serverTimestamp === 'function') return fbDb.serverTimestamp();
+  } catch (e) { /* noop */ }
+  return Date.now();
+}
+function isServerTimestamp(v) {
+  return !!(v && typeof v === 'object' && v['.sv'] === 'timestamp');
 }
 /* Quita las marcas internas (_id) antes de persistir: las vistas las ponen
    sobre los objetos en memoria y no deben guardarse ni subirse. */
@@ -578,7 +692,19 @@ async function loadLocalState() {
     tombstones = (await metaGet('tombstones')) || {};
     lastSyncAt = (await metaGet('lastSyncAt')) || 0;
     lastFullSyncAt = (await metaGet('lastFullSyncAt')) || 0;
+    pruneTombstones(); /* v32 (C7): lápidas viejas ya cubiertas por un full sync */
+    deadLetter = (await metaGet('deadLetter')) || []; /* v32 (G2) */
     outboxCount = (await idbAllKeys('outbox')).length + memOutbox.length;
+    /* v32 (M10): al arrancar, las ops de miembros que quedaron en cola
+       vuelven a marcarse como pendientes (sin esto, tras reiniciar el
+       remoto ganaría aunque la op de miembros aún no se hubiera enviado). */
+    try {
+      var obKeys = await idbAllKeys('outbox');
+      for (var oi = 0; oi < obKeys.length; oi++) {
+        var obEntry = await idbGet('outbox', obKeys[oi]);
+        if (obEntry) markMemberPending(obEntry);
+      }
+    } catch (e) { /* noop */ }
     Object.keys(myWallets).forEach(function (wid) {
       if (!walletData[wid]) walletData[wid] = { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {}, favorites: {} };
     });
@@ -696,17 +822,20 @@ function applyLocalChange(path, op, value, affected, replace) {
    ruta de campo (p. ej. .../nextDate) añade un updatedAt hermano. */
 function augmentWire(updates, now) {
   var out = {};
+  /* v32 (G4): el updatedAt que viaja lleva el sello del servidor; `now`
+     (reloj local) solo se usa como respaldo si el SDK no lo ofrece. */
+  var srvTs = serverTimestampOrNow();
   Object.keys(updates).forEach(function (p) {
     var v = updates[p];
     var info = collKeyForPath(splitPath(p));
     out[p] = v;
     if (!info || v === null || v === undefined) return;
     if (info.id && !info.field) {
-      if (v && typeof v === 'object') out[p] = { ...v, updatedAt: now };
+      if (v && typeof v === 'object') out[p] = { ...v, updatedAt: srvTs };
     } else if (info.field) {
-      out[p.split('/').slice(0, -1).join('/') + '/updatedAt'] = now;
+      out[p.split('/').slice(0, -1).join('/') + '/updatedAt'] = srvTs;
     } else if (info.kind === 'profile') {
-      out['users/' + currentUser.uid + '/profile/updatedAt'] = now;
+      out['users/' + currentUser.uid + '/profile/updatedAt'] = srvTs;
     }
   });
   return out;
@@ -715,33 +844,107 @@ function augmentWire(updates, now) {
    Sustituyen a fbDb.set/update/remove en toda la app. Aplican el cambio en
    local, repintan, lo encolan y tratan de subir la cola. Nunca rechazan por
    falta de internet: sin conexión el cambio queda en la cola. */
+/* v32 (G2): cuarentena (dead-letter) visible. Un ítem que no se puede
+   enviar se saca de la cola, se guarda en meta y se muestra en la
+   píldora; el usuario puede descartarlo (o reintentarlo) desde ahí. */
+function persistDeadLetter() { return metaPut('deadLetter', deadLetter); }
+function quarantineEntry(entry, err) {
+  deadLetter.push({ entry: entry, error: String((err && (err.code || err.message)) || err || 'Error al sincronizar'), quarantinedAt: Date.now() });
+  if (deadLetter.length > 50) deadLetter.splice(0, deadLetter.length - 50);
+  persistDeadLetter();
+  updateSyncUI();
+}
+function discardDeadLetter(i) {
+  if (i < 0 || i >= deadLetter.length) return;
+  deadLetter.splice(i, 1);
+  persistDeadLetter();
+  updateSyncUI();
+  render();
+}
+function retryDeadLetter(i) {
+  if (i < 0 || i >= deadLetter.length) return;
+  var item = deadLetter.splice(i, 1)[0];
+  persistDeadLetter();
+  var entry = item.entry || {};
+  entry.attempts = 0;
+  enqueueOp(entry).then(function () { flushOutbox(); });
+  updateSyncUI();
+}
+function entryTouchesMembers(entry) {
+  if (!entry) return null;
+  var paths = [];
+  if (entry.path) paths.push(entry.path);
+  if (entry.updates) paths = paths.concat(Object.keys(entry.updates));
+  for (var i = 0; i < paths.length; i++) {
+    var m = String(paths[i]).match(/^wallets\/([^\/]+)\/members(?:\/|$)/);
+    if (m) return m[1];
+  }
+  return null;
+}
+function markMemberPending(entry) {
+  var wid = entryTouchesMembers(entry);
+  if (wid) memberPendingWallets[wid] = true;
+}
 function enqueueOp(entry) {
-  return idbPut('outbox', entry).then(function () {
-    outboxCount++;
-    updateSyncUI();
-  }).catch(function (e) {
-    console.warn('No se pudo encolar (se guarda solo en memoria):', e);
-    memOutbox.push(entry);
-    outboxCount++;
-    updateSyncUI();
-  });
+  if (entry) markMemberPending(entry);
+  /* v32 (G2): tope de tamaño del outbox. Si la cola está llena, el ítem
+     más viejo pasa a cuarentena (no se pierde sin rastro) antes de
+     encolar el nuevo. */
+  var doPut = function () {
+    return idbPut('outbox', entry).then(function () {
+      outboxCount++;
+      updateSyncUI();
+    }).catch(function (e) {
+      console.warn('No se pudo encolar (se guarda solo en memoria):', e);
+      if (memOutbox.length >= MAX_OUTBOX_ITEMS) {
+        var dropped = memOutbox.shift();
+        quarantineEntry(dropped, new Error('Cola llena: se descartó el cambio más viejo'));
+        outboxCount = Math.max(0, outboxCount - 1);
+      }
+      memOutbox.push(entry);
+      outboxCount++;
+      updateSyncUI();
+    });
+  };
+  if (outboxCount >= MAX_OUTBOX_ITEMS) {
+    return idbAllKeys('outbox').then(function (keys) {
+      keys.sort(function (a, b) { return a - b; });
+      if (!keys.length) return doPut();
+      return idbGet('outbox', keys[0]).then(function (old) {
+        return idbDelete('outbox', keys[0]).then(function () {
+          outboxCount = Math.max(0, outboxCount - 1);
+          if (old) quarantineEntry(old, new Error('Cola llena: se descartó el cambio más viejo'));
+          return doPut();
+        });
+      });
+    }).catch(function () { return doPut(); });
+  }
+  return doPut();
 }
 function dbSet(path, value) {
   var now = Date.now();
   var affected = new Set();
   var wire = value;
+  var remoteWire = value;
   var info = collKeyForPath(splitPath(path));
-  if (info && info.id && !info.field && value && typeof value === 'object') wire = { ...value, updatedAt: now };
-  else if (info && !info.id && info.kind === 'map' && value && typeof value === 'object') {
+  if (info && info.id && !info.field && value && typeof value === 'object') {
+    wire = { ...value, updatedAt: now };
+    remoteWire = { ...value, updatedAt: serverTimestampOrNow() }; /* v32 (G4): el servidor sella lo que se sube */
+  } else if (info && !info.id && info.kind === 'map' && value && typeof value === 'object') {
     wire = {};
+    remoteWire = {};
     Object.keys(value).forEach(function (k) {
       wire[k] = (value[k] && typeof value[k] === 'object') ? { ...value[k], updatedAt: value[k].updatedAt || now } : value[k];
+      remoteWire[k] = (value[k] && typeof value[k] === 'object') ? { ...value[k], updatedAt: value[k].updatedAt || serverTimestampOrNow() } : value[k];
     });
-  } else if (info && info.kind === 'profile' && value && typeof value === 'object') wire = { ...value, updatedAt: now };
+  } else if (info && info.kind === 'profile' && value && typeof value === 'object') {
+    wire = { ...value, updatedAt: now };
+    remoteWire = { ...value, updatedAt: serverTimestampOrNow() }; /* v32 (G4) */
+  }
   applyLocalChange(path, 'set', wire, affected, true);
   render();
   return persistAffected(affected)
-    .then(function () { return enqueueOp({ op: 'set', path: path, value: wire, ts: now }); })
+    .then(function () { return enqueueOp({ op: 'set', path: path, value: remoteWire, ts: now }); })
     .then(function () { flushOutbox(); });
 }
 function dbUpdate(pathOrUpdates, value) {
@@ -752,14 +955,19 @@ function dbUpdate(pathOrUpdates, value) {
     var path = pathOrUpdates;
     var info = collKeyForPath(splitPath(path));
     var wire = value;
-    if (info && info.id && !info.field && value && typeof value === 'object') wire = { ...value, updatedAt: now };
-    else if (info && info.kind === 'profile' && value && typeof value === 'object') wire = { ...value, updatedAt: now };
-    else if (info && info.field) {
+    var remoteWire = value;
+    if (info && info.id && !info.field && value && typeof value === 'object') {
+      wire = { ...value, updatedAt: now };
+      remoteWire = { ...value, updatedAt: serverTimestampOrNow() }; /* v32 (G4) */
+    } else if (info && info.kind === 'profile' && value && typeof value === 'object') {
+      wire = { ...value, updatedAt: now };
+      remoteWire = { ...value, updatedAt: serverTimestampOrNow() }; /* v32 (G4) */
+    } else if (info && info.field) {
       /* Actualización de un solo campo: se sube como update() de varias
          rutas para poder sellar también el updatedAt del registro. */
       var ups = {};
       ups[path] = value;
-      ups[path.split('/').slice(0, -1).join('/') + '/updatedAt'] = now;
+      ups[path.split('/').slice(0, -1).join('/') + '/updatedAt'] = serverTimestampOrNow(); /* v32 (G4) */
       applyLocalChange(path, 'update', value, affected, false);
       render();
       return persistAffected(affected)
@@ -767,7 +975,7 @@ function dbUpdate(pathOrUpdates, value) {
         .then(function () { flushOutbox(); });
     }
     applyLocalChange(path, 'update', wire, affected, false);
-    entry = { op: 'update', path: path, value: wire, ts: now };
+    entry = { op: 'update', path: path, value: remoteWire, ts: now };
   } else {
     var updates = augmentWire(pathOrUpdates, now);
     Object.keys(pathOrUpdates).forEach(function (p) {
@@ -799,23 +1007,142 @@ function sendOp(entry) {
   }
   return Promise.resolve();
 }
-/* Vacía la cola en orden. Si un envío falla, se para ahí y el resto queda
-   encolado para el siguiente intento (al volver la conexión o al abrir). */
+/* ---------- v32 (G3): borrados remotos antes de vaciar la cola ----------
+   Antes de enviar nada, se descargan los `deleted/` de la cartera personal
+   y de las conjuntas y se aplican a las lápidas locales. Así un `set` en
+   cola de un registro que otro dispositivo ya borró se detecta y se
+   descarta en vez de resucitarlo. Si la descarga falla se sigue con las
+   lápidas locales que ya haya (mejor enviar con ese filtro que bloquear
+   toda la cola), y el fallo queda en consola. */
+function applyRemoteDeleted(base, deletedMap) {
+  if (!deletedMap || typeof deletedMap !== 'object') return;
+  var isPersonal = currentUser && base === 'users/' + currentUser.uid;
+  var txMap = null;
+  if (isPersonal) txMap = transactions;
+  else {
+    var m = base.match(/^wallets\/([^\/]+)$/);
+    if (m && walletData[m[1]]) txMap = walletData[m[1]].transactions || {};
+  }
+  if (!txMap) return;
+  var changed = false;
+  Object.keys(deletedMap).forEach(function (txId) {
+    var delAt = +deletedMap[txId] || Date.now();
+    var key = base + '/transactions|' + txId;
+    if (!tombstones[key] || tombstones[key] < delAt) { tombstones[key] = delAt; changed = true; }
+    var rec = txMap[txId];
+    if (rec && recordUpdatedAt(rec) <= delAt) {
+      delete txMap[txId];
+      delete receiptCache[base + '/receipts/' + txId];
+      changed = true;
+    }
+  });
+  if (changed) {
+    metaPut('tombstones', tombstones);
+    if (isPersonal) persistColl(base + '/transactions');
+    else persistColl(base);
+  }
+}
+function refreshDeletedTombstones() {
+  if (!fbDb || !db || !currentUser) return Promise.resolve();
+  var bases = ['users/' + currentUser.uid].concat(Object.keys(myWallets || {}).map(function (wid) { return 'wallets/' + wid; }));
+  var jobs = bases.map(function (base) {
+    return fbDb.get(fbDb.ref(db, base + '/deleted')).then(function (snap) {
+      applyRemoteDeleted(base, snap.val() || {});
+    });
+  });
+  return Promise.all(jobs);
+}
+/* ¿Este ítem en cola re-crearía un registro ya borrado? Se mira cada
+   ruta de registro que toca (set de un registro, update multirruta por
+   registro o por campo) contra las lápidas locales. Un `remove` nunca
+   resucita: refuerza el borrado y se deja pasar. */
+function entryRecordTargets(entry) {
+  var out = [];
+  var pushPath = function (path, val) {
+    /* v32 (integración G3+G5): un valor null es un BORRADO, nunca una
+       resurrección. Sin este salto, el archivo anual —que anula sus
+       movimientos con transactions/<id>=null en un update multirruta—
+       era descartado entero por la guarda de tombstones (con su ajuste
+       de initialBalance incluido) y los saldos quedaban descuadrados. */
+    if (val === null || val === undefined) return;
+    var parts = String(path).split('/').filter(function (x) { return x !== ''; });
+    var ti = parts.indexOf('transactions');
+    if (ti < 0 || !parts[ti + 1]) return;
+    var coll = parts.slice(0, ti + 1).join('/');
+    var upd = 0;
+    if (val && typeof val === 'object' && typeof val.updatedAt === 'number') upd = val.updatedAt;
+    out.push({ coll: coll, id: parts[ti + 1], updatedAt: upd, ts: entry.ts || 0 });
+  };
+  if (entry.op === 'set' && entry.path) pushPath(entry.path, entry.value);
+  else if (entry.op === 'update') {
+    if (entry.updates) Object.keys(entry.updates).forEach(function (p) { pushPath(p, entry.updates[p]); });
+    else if (entry.path) pushPath(entry.path, entry.value);
+  }
+  return out;
+}
+function entryWouldResurrect(entry) {
+  if (!entry || entry.op === 'remove') return false;
+  return entryRecordTargets(entry).some(function (t) {
+    var tomb = tombstones[tombKey(t.coll, t.id)] || 0;
+    if (!tomb) return false;
+    var recTs = t.updatedAt || t.ts || 0;
+    return tomb >= recTs;
+  });
+}
+function isPermanentSyncError(err) {
+  if (!err) return false;
+  var code = String(err.code || '');
+  var msg = String(err.message || err);
+  return code === 'PERMISSION_DENIED' || /permission_denied/i.test(code) || /permission_denied/i.test(msg);
+}
+/* Vacía la cola en orden. v32 (G2): un envío fallido YA NO bloquea la
+   cola. Error permanente -> cuarentena inmediata; error transitorio ->
+   reintento hasta MAX_OUTBOX_ATTEMPTS (el ítem vuelve al final de la
+   cola) y luego cuarentena. v32 (G3): antes de enviar se refrescan las
+   lápidas de borrados y se descartan los ítems que resucitarían un
+   registro borrado. La píldora refleja el estado real (ver updateSyncUI). */
 function flushOutbox() {
   if (!fbReady || !db || !navigator.onLine) return Promise.resolve();
   if (flushing) { flushAgain = true; return Promise.resolve(); }
   flushing = true; syncing = true; flushAgain = false; updateSyncUI();
-  var chain = idbAllKeys('outbox').then(function (keys) {
+  var droppedResurrections = 0;
+  var sendOne = function (entry) { return sendOp(entry); };
+  var chain = refreshDeletedTombstones().catch(function (e) {
+    console.warn('No se pudieron leer los borrados antes de vaciar la cola:', e && (e.message || e));
+  }).then(function () {
+    return idbAllKeys('outbox');
+  }).then(function (keys) {
     keys.sort(function (a, b) { return a - b; });
     var seq = Promise.resolve();
     keys.forEach(function (key) {
       seq = seq.then(function () {
         return idbGet('outbox', key).then(function (entry) {
-          if (!entry) return;
-          return sendOp(entry).then(function () {
+          if (!entry) return idbDelete('outbox', key);
+          if (entryWouldResurrect(entry)) {
+            droppedResurrections++;
             return idbDelete('outbox', key).then(function () {
               outboxCount = Math.max(0, outboxCount - 1);
               updateSyncUI();
+            });
+          }
+          return sendOne(entry).then(function () {
+            return idbDelete('outbox', key).then(function () {
+              outboxCount = Math.max(0, outboxCount - 1);
+              updateSyncUI();
+            });
+          }).catch(function (err) {
+            entry.attempts = (entry.attempts || 0) + 1;
+            if (isPermanentSyncError(err) || entry.attempts >= MAX_OUTBOX_ATTEMPTS) {
+              return idbDelete('outbox', key).then(function () {
+                outboxCount = Math.max(0, outboxCount - 1);
+                quarantineEntry(entry, err);
+                updateSyncUI();
+              });
+            }
+            /* Transitorio: el ítem vuelve al final de la cola para
+               reintentarlo luego, sin bloquear los siguientes. */
+            return idbDelete('outbox', key).then(function () {
+              return idbPut('outbox', entry);
             });
           });
         });
@@ -826,10 +1153,31 @@ function flushOutbox() {
     var seq = Promise.resolve();
     memOutbox.slice().forEach(function (entry) {
       seq = seq.then(function () {
-        return sendOp(entry).then(function () {
+        if (entryWouldResurrect(entry)) {
+          droppedResurrections++;
+          var i0 = memOutbox.indexOf(entry);
+          if (i0 >= 0) memOutbox.splice(i0, 1);
+          outboxCount = Math.max(0, outboxCount - 1);
+          updateSyncUI();
+          return;
+        }
+        return sendOne(entry).then(function () {
           var i = memOutbox.indexOf(entry);
           if (i >= 0) memOutbox.splice(i, 1);
           outboxCount = Math.max(0, outboxCount - 1);
+          updateSyncUI();
+        }).catch(function (err) {
+          entry.attempts = (entry.attempts || 0) + 1;
+          if (isPermanentSyncError(err) || entry.attempts >= MAX_OUTBOX_ATTEMPTS) {
+            var j = memOutbox.indexOf(entry);
+            if (j >= 0) memOutbox.splice(j, 1);
+            outboxCount = Math.max(0, outboxCount - 1);
+            quarantineEntry(entry, err);
+          } else {
+            /* Transitorio en memoria: pasa al final de la cola. */
+            var k = memOutbox.indexOf(entry);
+            if (k >= 0) { memOutbox.splice(k, 1); memOutbox.push(entry); }
+          }
           updateSyncUI();
         });
       });
@@ -840,7 +1188,14 @@ function flushOutbox() {
     flushing = false; syncing = false;
     lastSyncAt = Date.now();
     metaPut('lastSyncAt', lastSyncAt);
+    pruneTombstones(); /* v32 (C7) */
+    if (outboxCount === 0) memberPendingWallets = {}; /* v32 (M10): sin pendientes, el remoto manda en miembros */
     updateSyncUI();
+    if (droppedResurrections > 0) {
+      showToast('Se descartó ' + droppedResurrections + (droppedResurrections === 1 ? ' cambio' : ' cambios') + ' de un gasto ya borrado en otro dispositivo.', 'warn');
+    } else if (deadLetter.length > 0) {
+      showToast(deadLetter.length + (deadLetter.length === 1 ? ' cambio no se pudo sincronizar' : ' cambios no se pudieron sincronizar') + '. Toca la píldora para verlos.', 'warn');
+    }
     if (flushAgain) {
       flushAgain = false;
       return flushOutbox();
@@ -888,7 +1243,11 @@ function mergeProfile(remote) {
 }
 function mergeWallet(wid, remote) {
   var local = walletData[wid] || { name: '', accounts: {}, transactions: {}, budgets: {}, categories: {}, recurring: {} };
-  var members = outboxCount > 0
+  /* v32 (M10): los miembros solo se unen cuando hay una operación de
+     MIEMBROS pendiente en esa cartera; con cualquier otra operación
+     pendiente el remoto manda (antes, cualquier pendiente hacía que un
+     miembro eliminado siguiera apareciendo). */
+  var members = memberPendingWallets[wid]
     ? { ...(local.members || {}), ...(remote.members || {}) }
     : { ...(remote.members || {}) };
   var merged = {
@@ -911,7 +1270,15 @@ function updateSyncUI() {
   var el = $('syncPill');
   if (!el) return;
   var n = outboxCount;
-  if (syncing) {
+  var d = deadLetter.length;
+  /* v32 (G2): la píldora refleja el estado real. Si hay ítems en
+     cuarentena, eso manda sobre "Sincronizado": el usuario debe ver que
+     algo no se envió y poder tocar la píldora para verlo/descartarlo. */
+  if (d > 0) {
+    el.textContent = '⚠ ' + d + (d === 1 ? ' sin sincronizar' : ' sin sincronizar') + (n > 0 ? ' · ' + n + ' pendientes' : '');
+    el.className = 'syncpill deadletter';
+    el.title = 'Toca para ver los cambios que no se pudieron sincronizar';
+  } else if (syncing) {
     el.textContent = 'Sincronizando…';
     el.className = 'syncpill syncing';
   } else if (!navigator.onLine) {
@@ -924,6 +1291,44 @@ function updateSyncUI() {
     el.textContent = 'Sincronizado';
     el.className = 'syncpill';
   }
+}
+/* v32 (G2): vista de la cuarentena con el selector propio. Tocar un ítem
+   lo descarta (el cambio local ya está guardado en el teléfono; solo se
+   deja de intentar subirlo). "Reintentar" devuelve todos a la cola. */
+function describeDeadLetter(item) {
+  var e = (item && item.entry) || {};
+  var where = e.path || (e.updates ? Object.keys(e.updates)[0] : '') || '';
+  var what = e.op === 'remove' ? 'Borrar' : e.op === 'set' ? 'Crear' : 'Actualizar';
+  return what + ' · ' + where;
+}
+function showDeadLetter() {
+  if (!deadLetter.length) { forceFullSync(); return; }
+  var opts = deadLetter.map(function (item, i) {
+    return { value: 'drop:' + i, icon: '🗑', label: 'Descartar: ' + describeDeadLetter(item), sub: (item.error || '') + ' · ' + new Date(item.quarantinedAt || Date.now()).toLocaleString('es-MX') };
+  });
+  opts.push({ value: 'retry-all', icon: '↻', label: 'Reintentar todos', sub: 'Vuelve a ponerlos en la cola de sincronización' });
+  opts.push({ value: 'drop-all', icon: '🗑', label: 'Descartar todos', sub: 'Se dejan de intentar subir' });
+  openPicker({
+    title: 'Cambios sin sincronizar (' + deadLetter.length + ')',
+    options: opts,
+    onPick: function (v) {
+      if (v === 'retry-all') {
+        var items = deadLetter.splice(0, deadLetter.length);
+        persistDeadLetter();
+        items.forEach(function (it) { var en = it.entry || {}; en.attempts = 0; enqueueOp(en); });
+        updateSyncUI();
+        flushOutbox();
+      } else if (v === 'drop-all') {
+        deadLetter.splice(0, deadLetter.length);
+        persistDeadLetter();
+        updateSyncUI();
+        render();
+      } else if (String(v).indexOf('drop:') === 0) {
+        discardDeadLetter(+String(v).slice(5));
+        if (deadLetter.length) showDeadLetter();
+      }
+    }
+  });
 }
 function onReconnect() {
   if (!currentUser) return;
@@ -996,9 +1401,11 @@ function normText(s) {
 function balances() {
   var out = {};
   var accs = curAccounts();
-  Object.keys(accs).forEach(function (id) { out[id] = +(accs[id] && accs[id].initialBalance) || 0; });
+  Object.keys(accs).forEach(function (id) { out[id] = Math.round(((+(accs[id] && accs[id].initialBalance)) || 0) * 100) / 100; });
   Object.values(curTransactions()).forEach(function (tx) {
-    if (tx.accountId && out[tx.accountId] !== undefined) out[tx.accountId] += signed(tx);
+    /* v32 (C2): redondeo a centavos en cada acumulación; sin esto la suma
+       de floats binarios arrastra errores de céntimos. */
+    if (tx.accountId && out[tx.accountId] !== undefined) out[tx.accountId] = Math.round((out[tx.accountId] + signed(tx)) * 100) / 100;
   });
   return out;
 }
@@ -1126,6 +1533,50 @@ async function syncStaticCatalogs(base) {
     console.warn('Error al sincronizar catálogos:', e);
   }
 }
+/* v32 (M3): los catálogos personales ya no son solo get() al entrar.
+   Listeners en vivo (onValue) para budgets, categories, recurring,
+   favorites y profile, con el mismo debounce de 80 ms que los
+   movimientos: si la otra persona (o este usuario en otro dispositivo)
+   cambia un presupuesto, se ve sin reiniciar. syncStaticCatalogs se
+   conserva para la primera carga y para forceFullSync. */
+var personalCatalogUnsubs = [];
+function detachPersonalCatalogListeners() {
+  personalCatalogUnsubs.forEach(function (u) { try { if (typeof u === 'function') u(); } catch (e) { /* noop */ } });
+  personalCatalogUnsubs.length = 0;
+}
+function attachPersonalCatalogListeners(base) {
+  detachPersonalCatalogListeners();
+  if (!fbDb || !db || !fbDb.onValue) return;
+  var flushTimer = null;
+  var schedule = function () {
+    if (flushTimer) return;
+    flushTimer = setTimeout(function () {
+      flushTimer = null;
+      render();
+      if (dataLoaded.transactions && dataLoaded.recurring) generateRecurring('personal');
+    }, 80);
+  };
+  var listen = function (sub, apply) {
+    var u = fbDb.onValue(fbDb.ref(db, base + '/' + sub), function (s) {
+      apply(s.val());
+      persistColl(base + '/' + sub);
+      schedule();
+    }, function (e) { console.warn('Sin acceso al catálogo ' + sub + ':', e && (e.message || e.code || e)); });
+    if (typeof u === 'function') personalCatalogUnsubs.push(u);
+  };
+  listen('profile', function (v) { if (v) profile = mergeProfile(v); });
+  listen('budgets', function (v) { budgets = mergeCollection(base + '/budgets', budgets, v || {}); });
+  listen('categories', function (v) {
+    categories = mergeCollection(base + '/categories', categories, v || {});
+    dataLoaded.categories = true;
+    ensureCategoriesSeeded();
+  });
+  listen('recurring', function (v) {
+    recurring = mergeCollection(base + '/recurring', recurring, v || {});
+    dataLoaded.recurring = true;
+  });
+  listen('favorites', function (v) { favorites = mergeCollection(base + '/favorites', favorites, v || {}); });
+}
 async function loadReceiptPhoto(txId) {
   var key = basePath() + '/receipts/' + txId;
   if (receiptCache[key]) return receiptCache[key];
@@ -1199,6 +1650,8 @@ function attachListeners() {
   var base = 'users/' + currentUser.uid;
   /* v19: lectura única (get) para catálogos que casi no cambian (profile, budgets, categories, recurring, favorites) */
   syncStaticCatalogs(base);
+  /* v32 (M3): además, listeners en vivo para esos mismos catálogos. */
+  attachPersonalCatalogListeners(base);
   fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) { accounts = mergeCollection(base + '/accounts', accounts, s.val() || {}); dataLoaded.accounts = true; persistColl(base + '/accounts'); render(); });
   /* v19: caché local fresca (<15 días) usa solo delta de altas/ediciones + delta de borrados */
   var hasFreshCache = Object.keys(transactions).length > 0 && lastFullSyncAt > 0 && (Date.now() - lastFullSyncAt) < FULL_SYNC_TTL_MS;
@@ -1269,14 +1722,15 @@ function attachWalletListener(wid, forceFull) {
   };
 
   /* v31: 1) Catálogos y metadatos por lectura única get() (sin bajar receipts ni transactions_archive) */
+  /* v32 (M3): nombre/ownerUid/miembros siguen por get(); budgets,
+     categories, recurring y favorites pasan a listeners en vivo
+     (onValue) con el debounce de 80 ms de scheduleWalletFlush, igual
+     que las cuentas. Así un cambio de la otra persona se ve sin
+     reiniciar. */
   Promise.all([
     fbDb.get(fbDb.ref(db, base + '/name')),
     fbDb.get(fbDb.ref(db, base + '/ownerUid')),
-    fbDb.get(fbDb.ref(db, base + '/members')),
-    fbDb.get(fbDb.ref(db, base + '/budgets')),
-    fbDb.get(fbDb.ref(db, base + '/categories')),
-    fbDb.get(fbDb.ref(db, base + '/recurring')),
-    fbDb.get(fbDb.ref(db, base + '/favorites'))
+    fbDb.get(fbDb.ref(db, base + '/members'))
   ]).then(function (snaps) {
     if (disposed) return;
     var name = snaps[0].val();
@@ -1289,10 +1743,6 @@ function attachWalletListener(wid, forceFull) {
     cur.name = name || cur.name || '';
     cur.ownerUid = ownerUid || cur.ownerUid || '';
     cur.members = snaps[2].val() || cur.members || {};
-    cur.budgets = mergeCollection(base + '/budgets', cur.budgets || {}, snaps[3].val() || {});
-    cur.categories = mergeCollection(base + '/categories', cur.categories || {}, snaps[4].val() || {});
-    cur.recurring = mergeCollection(base + '/recurring', cur.recurring || {}, snaps[5].val() || {});
-    cur.favorites = mergeCollection(base + '/favorites', cur.favorites || {}, snaps[6].val() || {});
     walletData[wid] = cur;
     persistColl(base);
     ensureCategoriesSeeded();
@@ -1300,6 +1750,15 @@ function attachWalletListener(wid, forceFull) {
     renderWalletSelect();
     render();
   }).catch(handlePermErr);
+  ['budgets', 'categories', 'recurring', 'favorites'].forEach(function (sub) {
+    var uCat = fbDb.onValue(fbDb.ref(db, base + '/' + sub), function (s) {
+      if (disposed || !walletData[wid]) return;
+      walletData[wid][sub] = mergeCollection(base + '/' + sub, walletData[wid][sub] || {}, s.val() || {});
+      if (sub === 'recurring') generateRecurring(wid);
+      scheduleWalletFlush();
+    }, handlePermErr);
+    if (typeof uCat === 'function') unsubs.push(uCat);
+  });
 
   /* v31: 2) Cuentas en vivo (nodo pequeño, necesario para saldos inmediatos) */
   var uAcc = fbDb.onValue(fbDb.ref(db, base + '/accounts'), function (s) {
@@ -1450,19 +1909,35 @@ function countCategoryTxs(name, kind) {
 }
 
 /* ---------- Recurrentes: generar instancias vencidas (idempotente) ---------- */
+/* ---------- Recurrentes: generar instancias vencidas (idempotente) ----------
+   v32 (M4): dos dispositivos podían generar el mismo mes a la vez y crear
+   DOS movimientos con el mismo generatedKey pero distinto uid (el dedupe
+   solo miraba el mapa local, que aún no tenía el del otro). Ahora el id
+   del movimiento generado deriva del generatedKey
+   (`rec_<plantilla>_<fecha>`): si dos dispositivos generan lo mismo,
+   escriben LA MISMA ruta en Firebase y queda un solo movimiento, no dos.
+   Además el update() ya no agrupa todas las carteras en uno solo: se
+   escribe por cartera, así una ruta denegada (p. ej. ya no ser miembro)
+   no impide generar los recurrentes de las demás. */
+function recurringGeneratedId(tid, dateStr) {
+  return 'rec_' + String(tid).replace(/[^A-Za-z0-9_-]/g, '_') + '_' + String(dateStr).slice(0, 10);
+}
 async function generateRecurring(targetWalletId) {
   if (!currentUser) return; /* v14: corre también sin internet (dbUpdate encola) */
   var targets = targetWalletId
     ? [targetWalletId]
     : ['personal'].concat(Object.keys(myWallets));
   var today = todayISO();
-  var updates = {};
-  var changed = false;
-  targets.forEach(function (wid) {
+  for (var ti = 0; ti < targets.length; ti++) {
+    var wid = targets[ti];
     var isPersonal = wid === 'personal';
     var recMap = isPersonal ? recurring : ((walletData[wid] || {}).recurring || {});
     var txMap = isPersonal ? transactions : ((walletData[wid] || {}).transactions || {});
     var prefix = isPersonal ? 'users/' + currentUser.uid : 'wallets/' + wid;
+    var updates = {};
+    var changed = false;
+    var seenGk = {};
+    Object.values(txMap).forEach(function (t) { if (t && t.generatedKey) seenGk[t.generatedKey] = true; });
     Object.entries(recMap).forEach(function (kv) {
       var tpl = kv[1]; var tid = kv[0];
       if (!tpl || !tpl.active || !tpl.nextDate) return;
@@ -1472,15 +1947,19 @@ async function generateRecurring(targetWalletId) {
       while (next <= today && guard < 366) {
         guard++;
         var gk = tid + '_' + next;
-        var exists = Object.values(txMap).some(function (t) { return t && t.generatedKey === gk; });
-        if (!exists) {
-          var id = uid();
+        /* Dedupe contra el mapa local (que ya incluye lo llegado por
+           sync) y contra lo generado en este mismo lote. El id
+           determinista cubre el caso que el mapa no puede: el otro
+           dispositivo generó lo mismo antes de sincronizar. */
+        if (!seenGk[gk]) {
+          var id = recurringGeneratedId(tid, next);
           updates[prefix + '/transactions/' + id] = {
             date: next, accountId: tpl.accountId, category: tpl.category || 'General',
             subcategory: tpl.subcategory || '', note: tpl.note || '', amount: +tpl.amount || 0,
             type: tpl.kind, tag: tpl.tag || '', description: tpl.description || '',
             generatedKey: gk, createdAt: Date.now()
           };
+          seenGk[gk] = true;
           changed = true;
         }
         next = advanceDate(next, tpl.frequency || 'monthly', anchorDay);
@@ -1490,14 +1969,16 @@ async function generateRecurring(targetWalletId) {
         changed = true;
       }
     });
-  });
-  if (changed) {
-    try { await dbUpdate(updates); } catch (e) { console.warn('No se pudieron generar recurrentes:', e); }
+    if (changed) {
+      /* Por cartera: un fallo (ruta denegada) en una no tumba las demás. */
+      try { await dbUpdate(updates); } catch (e) { console.warn('No se pudieron generar recurrentes en ' + wid + ':', e); }
+    }
   }
 }
 
 /* ---------- Vista general ---------- */
 function setLoggedIn(on) {
+  hideBootSplash(); /* v32 (C8) */
   $('loginScreen').classList.toggle('hidden', on);
   $('appScreen').classList.toggle('hidden', !on);
   /* Ronda dic 2026 (v6): al entrar, sincronizar la visibilidad de las
@@ -1554,6 +2035,7 @@ function resetSectionHome(tab) {
   else if (tab === 'stats') { statsMode = 'month'; catDetail = null; repDetail = null; }
   else if (tab === 'accounts') { accountsView = 'list'; detailAccId = null; openAccMenuId = null; closeAccEdit(); }
   else if (tab === 'more') { moreView = 'main'; }
+  else if (tab === 'budgets') { budgetMode = 'month'; budgetYear = String(new Date().getFullYear()); } /* v32 (M18): el doble toque en Presup. vuelve a Mensual */
 }
 function showTab(tab) {
   setTimeout(syncBackSentinel, 0);
@@ -1884,15 +2366,25 @@ function monthProjectionHTML(list, totalBudget) {
   var yr = +parts[0], mo = +parts[1];
   var daysInMonth = new Date(yr, mo, 0).getDate();
   var dayNow = Math.max(1, Math.min(daysInMonth, +nowIso.slice(8, 10) || 1));
-  var spentTotal = 0, incTotal = 0;
+  var spentTotal = 0, spentBudgeted = 0, incTotal = 0;
   list.forEach(function (t) {
     if ((t.category || '') === 'Modificar saldo') return;
     var acc = t.accountId ? curAccounts()[t.accountId] : null;
     if (acc && !accIncluded(acc)) return;
-    if (t.type === 'expense') spentTotal += (+t.amount || 0);
+    if (t.type === 'expense') {
+      var amt = +t.amount || 0;
+      spentTotal += amt;
+      /* v32 (M2): la proyección se compara contra el presupuesto total,
+         que solo suma categorías CON límite; el gasto de categorías sin
+         límite no entra en el numerador (igual que el Resumen global). */
+      if (getBudgetLimit(t.category || 'General') > 0) spentBudgeted += amt;
+    }
     else if (t.type === 'income') incTotal += (+t.amount || 0);
   });
-  var dailyAvg = spentTotal / dayNow;
+  /* Con presupuesto, la proyección usa solo el gasto presupuestado; sin
+     presupuesto, se compara el gasto total contra los ingresos del mes. */
+  var spentBase = totalBudget > 0 ? spentBudgeted : spentTotal;
+  var dailyAvg = spentBase / dayNow;
   var projected = dailyAvg * daysInMonth;
   var daysLeft = Math.max(0, daysInMonth - dayNow);
   var refLabel = '';
@@ -1901,6 +2393,9 @@ function monthProjectionHTML(list, totalBudget) {
     refLabel = diffB >= 0
       ? 'A este ritmo cerrarías <b>' + fmt(diffB) + '</b> debajo de tu presupuesto total.'
       : '<span class="over-text">A este ritmo rebasarías tu presupuesto por ' + fmt(-diffB) + '.</span>';
+    if (spentTotal > spentBudgeted) {
+      refLabel += ' Gasto total del mes: ' + fmt(spentTotal) + ' (incluye ' + fmt(spentTotal - spentBudgeted) + ' en categorías sin límite, fuera de esta proyección).';
+    }
   } else if (incTotal > 0) {
     var diffI = incTotal - projected;
     refLabel = diffI >= 0
@@ -1911,7 +2406,7 @@ function monthProjectionHTML(list, totalBudget) {
   }
   return '<div class="card"><h3>Proyección de fin de mes</h3>' +
     '<div class="proj-grid">' +
-    '<div class="proj-box"><span>Gastado (día ' + dayNow + ')</span><b class="neg">' + fmt(spentTotal) + '</b></div>' +
+    '<div class="proj-box"><span>' + (totalBudget > 0 ? 'Gastado con presup. (día ' + dayNow + ')' : 'Gastado (día ' + dayNow + ')') + '</span><b class="neg">' + fmt(spentBase) + '</b></div>' +
     '<div class="proj-box"><span>Ritmo diario</span><b>' + fmt(dailyAvg) + '/d</b></div>' +
     '<div class="proj-box"><span>Proyección cierre</span><b class="' + (totalBudget > 0 && projected > totalBudget ? 'neg' : '') + '">' + fmt(projected) + '</b></div>' +
     '</div><p class="small" style="margin-top:8px">' + refLabel + '</p></div>';
@@ -2049,16 +2544,23 @@ function annualBudgetHTML(yr) {
   var nowIso = todayISO();
   if (String(yr) === nowIso.slice(0, 4)) {
     var curM = Math.max(1, Math.min(12, +nowIso.slice(5, 7) || 1));
-    var monthlyAvg = totalSpentAll / curM;
+    /* v32 (M2): mismo denominador que el Resumen anual global: con
+       presupuesto, la proyección usa solo el gasto de categorías con
+       límite; sin presupuesto, el gasto total del año. */
+    var spentBase = totalAnnualBudget > 0 ? totalBudgetedSpent : totalSpentAll;
+    var monthlyAvg = spentBase / curM;
     var projectedYr = monthlyAvg * 12;
     var refMsg = totalAnnualBudget > 0
       ? (projectedYr <= totalAnnualBudget
           ? 'A este ritmo cerrarías el año <b>' + fmt(totalAnnualBudget - projectedYr) + '</b> debajo de tu presupuesto anual.'
           : '<span class="over-text">A este ritmo rebasarías tu presupuesto anual por ' + fmt(projectedYr - totalAnnualBudget) + '.</span>')
       : 'Promedio calculado sobre ' + curM + (curM === 1 ? ' mes' : ' meses') + ' transcurridos de ' + yr + '.';
+    if (totalAnnualBudget > 0 && totalSpentAll > totalBudgetedSpent) {
+      refMsg += ' Gasto total del año: ' + fmt(totalSpentAll) + ' (incluye ' + fmt(totalSpentAll - totalBudgetedSpent) + ' en categorías sin límite, fuera de esta proyección).';
+    }
     html += '<div class="card"><h3>Proyección anual ' + esc(yr) + '</h3>' +
       '<div class="proj-grid">' +
-      '<div class="proj-box"><span>Gastado YTD</span><b class="neg">' + fmt(totalSpentAll) + '</b></div>' +
+      '<div class="proj-box"><span>' + (totalAnnualBudget > 0 ? 'Gastado con presup. YTD' : 'Gastado YTD') + '</span><b class="neg">' + fmt(spentBase) + '</b></div>' +
       '<div class="proj-box"><span>Promedio / mes</span><b>' + fmt(monthlyAvg) + '</b></div>' +
       '<div class="proj-box"><span>Proyección año</span><b class="' + (totalAnnualBudget > 0 && projectedYr > totalAnnualBudget ? 'neg' : '') + '">' + fmt(projectedYr) + '</b></div>' +
       '</div><p class="small" style="margin-top:8px">' + refMsg + '</p></div>';
@@ -2463,7 +2965,10 @@ function netWorthFromBalances(bals) {
     var a = curAccounts()[id];
     if (!accVisible(a) || !accIncluded(a)) return;
     var b = bals[id] || 0;
-    if (a.type === 'credit') owe += Math.max(0, -b);
+    /* v32 (C1): una tarjeta sobrepagada (saldo positivo) SÍ es capital,
+       como hace el Dashboard (disponible = liquidez + saldo TC, que suma
+       el saldo completo). La deuda sigue siendo solo max(0, -saldo). */
+    if (a.type === 'credit') { owe += Math.max(0, -b); cap += Math.max(0, b); }
     else cap += b;
   });
   return { cap: cap, owe: owe, balance: cap - owe };
@@ -2888,7 +3393,9 @@ function renderAccountsList() {
     grouped[t].forEach(function (a) {
       if (!accIncluded(a)) return;
       var b = bals[a._id] || 0;
-      if (t === 'credit') owe += (b < 0 ? -b : 0);
+      /* v32 (C1): saldo positivo en tarjeta suma a Capital (como el
+         Dashboard); la deuda sigue siendo solo el saldo negativo. */
+      if (t === 'credit') { owe += (b < 0 ? -b : 0); cap += (b > 0 ? b : 0); }
       else cap += b;
     });
   });
@@ -3107,7 +3614,7 @@ function detailSummaryHTML(period, currentBal) {
   return '<div class="summary">' +
     '<div class="box"><span>Depósito</span><b class="pos">' + fmt(dep) + '</b></div>' +
     '<div class="box"><span>Retiro</span><b class="neg">' + fmt(ret) + '</b></div>' +
-    '<div class="box"><span>Balance</span><b class="' + (dep - ret >= 0 ? 'pos' : 'neg') + '">' + fmt(dep - ret) + '</b></div>' +
+    '<div class="box"><span>Flujo neto</span><b class="' + (dep - ret >= 0 ? 'pos' : 'neg') + '">' + fmt(dep - ret) + '</b></div>' +
     '<div class="box"><span>Saldo</span><b>' + fmt(currentBal) + '</b></div>' +
     '</div>';
 }
@@ -3443,9 +3950,16 @@ function saveCatName(id) {
     var oldKey = encodeBudgetKey(oldName);
     var newKey = encodeBudgetKey(name);
     var oldBudget = curB[oldKey] || curB[oldName];
-    if (oldBudget && !curB[newKey]) {
-      updates[bp + '/budgets/' + newKey] = { limit: oldBudget.limit };
-      updates[bp + '/budgets/' + (curB[oldKey] ? oldKey : oldName)] = null;
+    if (oldBudget) {
+      /* v32 (C5): si el nombre nuevo ya tiene límite (fila de presupuesto
+         sin categoría), se fusiona sumando ambos en vez de dejar dos
+         filas: la vieja huérfana y la nueva. */
+      var newExisting = curB[newKey] || curB[name];
+      var mergedLimit = Math.round((((newExisting ? +newExisting.limit : 0) || 0) + (+oldBudget.limit || 0)) * 100) / 100;
+      updates[bp + '/budgets/' + newKey] = { limit: mergedLimit };
+      if (curB[name] && name !== newKey) updates[bp + '/budgets/' + name] = null;
+      var oldPathKey = curB[oldKey] ? oldKey : oldName;
+      if (oldPathKey !== newKey) updates[bp + '/budgets/' + oldPathKey] = null;
     }
   }
   dbUpdate(updates);
@@ -3513,13 +4027,52 @@ function toggleTheme() {
   try { localStorage.setItem('cg_theme', theme); } catch (e) { /* noop */ }
   render();
 }
-function openArchiveYearPicker() {
+/* ---------- Archivo anual (v32, G5) ----------
+   Archivo y restauración idempotentes y con verificación posterior:
+   - Se lee SIEMPRE desde Firebase (movimientos y cuentas), no solo de la
+     caché local: si la caché tiene movimientos del año que aún no están en
+     Firebase (cola sin sincronizar), se aborta y se pide esperar.
+   - Solo se mueven los movimientos que aún no están en el otro lado y el
+     delta solo suma/resta lo efectivamente movido: reintentar no duplica.
+   - El toast de éxito solo sale tras releer Firebase y comprobar que el
+     año quedó donde debe y que cada initialBalance quedó como se esperaba.
+   - restoreArchivedYear solo borra el nodo del archivo cuando la
+     restauración ya está confirmada en Firebase. */
+/* Espera a que la cola se vacíe de verdad: flushOutbox() devuelve
+   enseguida si ya hay un flush en curso (pone flushAgain y el flush
+   activo se re-ejecuta al final), así que un solo await no garantiza
+   nada. Devuelve true si se vació antes del tope; si un ítem falla
+   siempre (ver G2), expira y la verificación posterior lo detecta. */
+function waitOutboxDrained(timeoutMs) {
+  var deadline = Date.now() + (timeoutMs || 10000);
+  return new Promise(function (resolve) {
+    (function tick() {
+      if (!flushing && outboxCount <= 0 && !memOutbox.length) return resolve(true);
+      if (Date.now() > deadline) return resolve(false);
+      setTimeout(tick, 60);
+    })();
+  });
+}
+async function openArchiveYearPicker() {
   var curYr = String(new Date().getFullYear());
   var counts = {};
-  Object.values(curTransactions()).forEach(function (t) {
-    var y = String(t.date || '').slice(0, 4);
-    if (/^\d{4}$/.test(y) && y < curYr) counts[y] = (counts[y] || 0) + 1;
-  });
+  var fromFirebase = false;
+  if (fbReady && fbDb && db && navigator.onLine) {
+    try {
+      var snap = await fbDb.get(fbDb.ref(db, basePath() + '/transactions'));
+      Object.values(snap.val() || {}).forEach(function (t) {
+        var y = String(t.date || '').slice(0, 4);
+        if (/^\d{4}$/.test(y) && y < curYr) counts[y] = (counts[y] || 0) + 1;
+      });
+      fromFirebase = true;
+    } catch (e) { /* cae a la caché local */ }
+  }
+  if (!fromFirebase) {
+    Object.values(curTransactions()).forEach(function (t) {
+      var y = String(t.date || '').slice(0, 4);
+      if (/^\d{4}$/.test(y) && y < curYr) counts[y] = (counts[y] || 0) + 1;
+    });
+  }
   var yrs = Object.keys(counts).sort();
   if (!yrs.length) { alert('No hay años cerrados anteriores a ' + curYr + ' con movimientos activos para archivar.'); return; }
   openPicker({
@@ -3537,46 +4090,112 @@ async function archiveClosedYear(yr) {
   }
   if (!confirm('¿Archivar todos los movimientos de ' + yr + '?\n\nDejarán de aparecer en las vistas activas (para ahorrar tráfico de Firebase), pero se guardan en Firebase y tus saldos actuales no cambian ni un centavo. Puedes restaurar ese año cuando quieras en "Restaurar año".')) return;
   var bp = basePath();
-  var txs = curTransactions();
-  var accs = curAccounts();
-  var accDelta = {};
-  var archiveMap = {};
-  var updates = {};
-  var count = 0;
-  Object.entries(txs).forEach(function (kv) {
-    var id = kv[0], t = kv[1];
-    if (String(t.date || '').slice(0, 4) !== yr) return;
-    count++;
-    if (t.accountId) accDelta[t.accountId] = (accDelta[t.accountId] || 0) + signed(t);
-    var clean = { ...t }; delete clean._id;
-    archiveMap[id] = clean;
-    updates[bp + '/transactions/' + id] = null;
-    updates[bp + '/deleted/' + id] = Date.now();
-  });
-  if (!count) return;
-  Object.entries(accDelta).forEach(function (kv) {
-    var aid = kv[0], delta = kv[1];
-    var a = accs[aid];
-    if (!a) return;
-    var curInit = +a.initialBalance || 0;
-    updates[bp + '/accounts/' + aid + '/initialBalance'] = Math.round((curInit + delta) * 100) / 100;
-  });
   try {
+    /* 1) Vaciar la cola pendiente y leer la verdad desde Firebase. */
+    try { await flushOutbox(); await waitOutboxDrained(); } catch (e) { /* se sigue; la comprobación de abajo protege */ }
+    var txSnap = await fbDb.get(fbDb.ref(db, bp + '/transactions'));
+    var accSnap = await fbDb.get(fbDb.ref(db, bp + '/accounts'));
+    var fbTxs = txSnap.val() || {};
+    var fbAccs = accSnap.val() || {};
+    /* Si la caché local tiene movimientos del año que aún no están en
+       Firebase, archivar ahora los dejaría fuera del archivo y del delta:
+       abortar y pedir que se sincronice primero. */
+    var missing = [];
+    Object.entries(curTransactions()).forEach(function (kv) {
+      if (String(kv[1].date || '').slice(0, 4) === yr && !fbTxs[kv[0]]) missing.push(kv[0]);
+    });
+    if (missing.length) {
+      alert('Hay ' + missing.length + ' movimiento(s) de ' + yr + ' en este dispositivo que aún no se sincronizaron con Firebase. Espera a que la píldora de sincronización se ponga al día e inténtalo de nuevo.');
+      return;
+    }
+    var yearTxs = {};
+    Object.entries(fbTxs).forEach(function (kv) {
+      if (String(kv[1].date || '').slice(0, 4) === yr) yearTxs[kv[0]] = kv[1];
+    });
     var archRef = fbDb.ref(db, bp + '/transactions_archive/' + yr);
-    var prevSnap = await fbDb.get(archRef);
-    var prev = prevSnap.val() || {};
-    var mergedTxs = { ...(prev.transactions || {}), ...archiveMap };
+    var prev = (await fbDb.get(archRef)).val() || {};
+    var prevTxs = prev.transactions || {};
+    /* 2) Idempotencia: solo se mueven los movimientos que aún no están
+       archivados; el delta solo suma esos. Los que ya están archivados
+       pero siguen activos (fallo anterior entre las dos escrituras) se
+       quitan de activos SIN volver a sumar su delta. */
+    var freshIds = Object.keys(yearTxs).filter(function (id) { return !prevTxs[id]; });
+    var dupActiveIds = Object.keys(yearTxs).filter(function (id) { return !!prevTxs[id]; });
+    if (!freshIds.length && !dupActiveIds.length) {
+      if (Object.keys(prevTxs).length) {
+        showToast('El año ' + yr + ' ya estaba archivado (' + Object.keys(prevTxs).length + ' movimientos). Nada que hacer.', 'ok');
+      } else {
+        alert('No hay movimientos de ' + yr + ' para archivar.');
+      }
+      return;
+    }
+    var accDelta = {};
+    var archiveMap = {};
+    freshIds.forEach(function (id) {
+      var t = yearTxs[id];
+      if (t.accountId) accDelta[t.accountId] = (accDelta[t.accountId] || 0) + signed(t);
+      var clean = { ...t }; delete clean._id;
+      archiveMap[id] = clean;
+    });
+    var mergedTxs = { ...prevTxs, ...archiveMap };
     var mergedDeltas = { ...(prev.accountDeltas || {}) };
     Object.entries(accDelta).forEach(function (kv) {
       mergedDeltas[kv[0]] = Math.round(((+mergedDeltas[kv[0]] || 0) + kv[1]) * 100) / 100;
     });
-    await fbDb.set(archRef, {
-      archivedAt: Date.now(),
-      accountDeltas: mergedDeltas,
-      transactions: mergedTxs
+    var expectedInit = {};
+    /* v32 (integración G2+G5): el ajuste de initialBalance debe cubrir
+       TODOS los movimientos que se limpian ahora (frescos + duplicados
+       aún activos), no solo los frescos. El update multirruta es atómico
+       (nulos + initialBalance juntos): si un movimiento sigue activo, su
+       delta NUNCA se aplicó — ni aunque un intento anterior ya guardara
+       el archivo. Con solo freshIds, tras un fallo con cuarentena (G2: el
+       ítem fallido se descarta, ya no queda en cola para reintentarse
+       solo) el reintento anulaba los movimientos sin ajustar el saldo. */
+    var cleanDelta = {};
+    freshIds.concat(dupActiveIds).forEach(function (id) {
+      var t = yearTxs[id];
+      if (t && t.accountId) cleanDelta[t.accountId] = (cleanDelta[t.accountId] || 0) + signed(t);
+    });
+    Object.entries(cleanDelta).forEach(function (kv) {
+      var a = fbAccs[kv[0]];
+      if (!a) return;
+      expectedInit[kv[0]] = Math.round(((+a.initialBalance || 0) + kv[1]) * 100) / 100;
+    });
+    /* 3) Escribir el archivo (solo si hay algo nuevo) y luego limpiar lo activo. */
+    if (freshIds.length) {
+      await fbDb.set(archRef, {
+        archivedAt: Date.now(),
+        accountDeltas: mergedDeltas,
+        transactions: mergedTxs
+      });
+    }
+    var updates = {};
+    var now = Date.now();
+    freshIds.concat(dupActiveIds).forEach(function (id) {
+      updates[bp + '/transactions/' + id] = null;
+      updates[bp + '/deleted/' + id] = now;
+    });
+    Object.entries(expectedInit).forEach(function (kv) {
+      updates[bp + '/accounts/' + kv[0] + '/initialBalance'] = kv[1];
     });
     await dbUpdate(updates);
-    showToast('Año ' + yr + ' archivado (' + count + ' movimientos). Saldos intactos.', 'ok');
+    await flushOutbox(); await waitOutboxDrained();
+    /* 4) Verificación posterior en Firebase antes del toast de éxito. */
+    var checkTx = (await fbDb.get(fbDb.ref(db, bp + '/transactions'))).val() || {};
+    var checkAcc = (await fbDb.get(fbDb.ref(db, bp + '/accounts'))).val() || {};
+    var toDelete = freshIds.concat(dupActiveIds);
+    var stillActive = toDelete.filter(function (id) { return checkTx[id]; });
+    var badInit = Object.entries(expectedInit).filter(function (kv) {
+      return Math.abs((+((checkAcc[kv[0]] || {}).initialBalance) || 0) - kv[1]) > 0.009;
+    });
+    if (stillActive.length || badInit.length) {
+      alert('El año ' + yr + ' quedó guardado en el archivo, pero la limpieza de los movimientos activos no se confirmó en Firebase' +
+        (stillActive.length ? ' (' + stillActive.length + ' movimiento(s) siguen activos)' : '') +
+        '. No se perdió nada: vuelve a intentarlo; el reintento solo mueve lo que falte y no duplica el delta.');
+      render();
+      return;
+    }
+    showToast('Año ' + yr + ' archivado (' + toDelete.length + ' movimientos). Saldos intactos.', 'ok');
   } catch (e) {
     var msg = (e && (e.message || e.code)) || String(e);
     if (/permission/i.test(msg)) {
@@ -3610,30 +4229,91 @@ async function restoreArchivedYear(yr, bundle) {
   if (!bundle || !bundle.transactions) return;
   if (!confirm('¿Restaurar los movimientos de ' + yr + ' a la cartera activa?')) return;
   var bp = basePath();
-  var accs = curAccounts();
-  var updates = {};
-  Object.entries(bundle.transactions).forEach(function (kv) {
-    updates[bp + '/transactions/' + kv[0]] = { ...kv[1], updatedAt: Date.now() };
-    updates[bp + '/deleted/' + kv[0]] = null;
-  });
-  Object.entries(bundle.accountDeltas || {}).forEach(function (kv) {
-    var aid = kv[0], delta = +kv[1] || 0;
-    var a = accs[aid];
-    if (!a) return;
-    var curInit = +a.initialBalance || 0;
-    updates[bp + '/accounts/' + aid + '/initialBalance'] = Math.round((curInit - delta) * 100) / 100;
-  });
   try {
-    await dbUpdate(updates);
-    if (fbReady && fbDb && db && navigator.onLine) {
-      await fbDb.set(fbDb.ref(db, bp + '/transactions_archive/' + yr), null);
+    if (!fbReady || !fbDb || !db || !navigator.onLine) { alert('Necesitas conexión a internet para restaurar un año de forma segura.'); return; }
+    /* 1) Vaciar la cola y leer la verdad desde Firebase. */
+    try { await flushOutbox(); await waitOutboxDrained(); } catch (e) { /* se sigue; la verificación protege */ }
+    var txSnap = await fbDb.get(fbDb.ref(db, bp + '/transactions'));
+    var accSnap = await fbDb.get(fbDb.ref(db, bp + '/accounts'));
+    var fbTxs = txSnap.val() || {};
+    var fbAccs = accSnap.val() || {};
+    /* 2) Idempotencia: solo se restauran los movimientos que aún no están
+       activos, y el delta solo resta lo efectivamente restaurado. */
+    var toRestore = Object.entries(bundle.transactions).filter(function (kv) { return !fbTxs[kv[0]]; });
+    var restoreDelta = {};
+    toRestore.forEach(function (kv) {
+      var t = kv[1];
+      if (t.accountId) restoreDelta[t.accountId] = (restoreDelta[t.accountId] || 0) + signed(t);
+    });
+    var expectedInit = {};
+    Object.entries(restoreDelta).forEach(function (kv) {
+      var a = fbAccs[kv[0]];
+      if (!a) return;
+      expectedInit[kv[0]] = Math.round(((+a.initialBalance || 0) - kv[1]) * 100) / 100;
+    });
+    if (toRestore.length) {
+      var updates = {};
+      var now = Date.now();
+      toRestore.forEach(function (kv) {
+        updates[bp + '/transactions/' + kv[0]] = { ...kv[1], updatedAt: now };
+        updates[bp + '/deleted/' + kv[0]] = null;
+      });
+      Object.entries(expectedInit).forEach(function (kv) {
+        updates[bp + '/accounts/' + kv[0] + '/initialBalance'] = kv[1];
+      });
+      await dbUpdate(updates);
+      await flushOutbox(); await waitOutboxDrained();
+      /* 3) Verificación: todo debe estar activo y con el saldo esperado
+         ANTES de borrar el nodo del archivo. */
+      var checkTx = (await fbDb.get(fbDb.ref(db, bp + '/transactions'))).val() || {};
+      var checkAcc = (await fbDb.get(fbDb.ref(db, bp + '/accounts'))).val() || {};
+      var missingAfter = toRestore.filter(function (kv) { return !checkTx[kv[0]]; });
+      var badInit = Object.entries(expectedInit).filter(function (kv) {
+        return Math.abs((+((checkAcc[kv[0]] || {}).initialBalance) || 0) - kv[1]) > 0.009;
+      });
+      if (missingAfter.length || badInit.length) {
+        alert('No se pudo confirmar la restauración de ' + yr + ' en Firebase' +
+          (missingAfter.length ? ' (' + missingAfter.length + ' movimiento(s) no llegaron a activos)' : '') +
+          '. El archivo sigue intacto: vuelve a intentarlo; el reintento solo restaura lo que falte y no vuelve a restar el delta.');
+        render();
+        return;
+      }
     }
-    showToast('Año ' + yr + ' restaurado', 'ok');
+    /* 4) El archivo solo se borra cuando la restauración está confirmada. */
+    await fbDb.set(fbDb.ref(db, bp + '/transactions_archive/' + yr), null);
+    showToast('Año ' + yr + ' restaurado' + (toRestore.length ? ' (' + toRestore.length + ' movimientos)' : ' (ya estaba restaurado)'), 'ok');
   } catch (e) { alert('No se pudo restaurar ' + yr + ': ' + (e.message || e)); }
 }
-function exportBackup() {
+/* v32 (M11): el respaldo incluye también favoritos, archivo anual y
+   recibos. Favoritos salen del estado local; archivo y recibos se leen de
+   Firebase cuando hay conexión (la app no guarda copia local del archivo
+   y los recibos solo viven en caché bajo demanda). Si no se pueden leer,
+   el JSON lo indica en `warnings` en vez de parecer completo. */
+async function exportBackup() {
   var isPersonal = currentWalletId === 'personal';
   var recMap = isPersonal ? recurring : ((walletData[currentWalletId] || {}).recurring || {});
+  var bp = basePath();
+  var warnings = [];
+  var archiveData = {};
+  var receiptData = {};
+  if (fbReady && fbDb && db && navigator.onLine) {
+    try {
+      var aSnap = await fbDb.get(fbDb.ref(db, bp + '/transactions_archive'));
+      archiveData = aSnap.val() || {};
+    } catch (e) { warnings.push('No se pudo leer el archivo anual; el respaldo no incluye años archivados.'); }
+    try {
+      var rSnap = await fbDb.get(fbDb.ref(db, bp + '/receipts'));
+      receiptData = rSnap.val() || {};
+    } catch (e) { warnings.push('No se pudieron leer los recibos; el respaldo solo incluye los recibos cargados en esta sesión.'); }
+  } else {
+    warnings.push('Sin conexión a Firebase: el respaldo no incluye años archivados y solo incluye los recibos cargados en esta sesión.');
+  }
+  /* Recibos en caché de esta sesión (pueden no estar en Firebase si se
+     subieron desde otro dispositivo y aún no se abrieron aquí). */
+  Object.keys(receiptCache).forEach(function (key) {
+    var prefix = bp + '/receipts/';
+    if (key.indexOf(prefix) === 0) receiptData[key.slice(prefix.length)] = receiptCache[key];
+  });
   var data = {
     exportedAt: new Date().toISOString(),
     wallet: currentWalletId,
@@ -3642,14 +4322,19 @@ function exportBackup() {
     transactions: cleanForStore(curTransactions()),
     budgets: cleanForStore(curBudgets()),
     categories: cleanForStore(curCategories()),
-    recurring: cleanForStore(recMap)
+    recurring: cleanForStore(recMap),
+    favorites: cleanForStore(curFavorites()),
+    transactions_archive: cleanForStore(archiveData),
+    receipts: receiptData
   };
+  if (warnings.length) data.warnings = warnings;
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'controlgastos-respaldo-' + todayISO() + '.json';
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+  if (warnings.length) alert('Respaldo exportado con advertencias:\n\n' + warnings.join('\n'));
 }
 function importBackup(ev) {
   var input = ev.target;
@@ -3660,7 +4345,7 @@ function importBackup(ev) {
     try {
       var data = JSON.parse(reader.result);
       if (!data || typeof data !== 'object' || (!data.accounts && !data.transactions)) { alert('Ese archivo no es un respaldo válido de ControlGastos.'); return; }
-      if (!confirm('Esto agregará las cuentas y movimientos del respaldo a la cartera actual. ¿Continuar?')) return;
+      if (!confirm('Esto agregará las cuentas, movimientos, favoritos, años archivados y recibos del respaldo a la cartera actual, con sus IDs originales. ¿Continuar?')) return;
       var bp = basePath();
       var updates = {};
       Object.entries(data.accounts || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/accounts/' + kv[0]] = rec; } });
@@ -3669,6 +4354,23 @@ function importBackup(ev) {
       Object.entries(data.recurring || {}).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/recurring/' + kv[0]] = rec; } });
       if (data.categories && typeof data.categories === 'object') {
         Object.entries(data.categories).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/categories/' + kv[0]] = rec; } });
+      }
+      /* v32 (M11): favoritos, archivo anual y recibos, con sus IDs
+         originales y los recibos tal como se guardaron (data URL o
+         referencia). Los respaldos viejos sin estas claves simplemente
+         no aportan nada en estas tres colecciones. */
+      if (data.favorites && typeof data.favorites === 'object') {
+        Object.entries(data.favorites).forEach(function (kv) { if (kv[1] && typeof kv[1] === 'object') { var rec = { ...kv[1] }; delete rec._id; updates[bp + '/favorites/' + kv[0]] = rec; } });
+      }
+      if (data.transactions_archive && typeof data.transactions_archive === 'object') {
+        Object.entries(data.transactions_archive).forEach(function (kv) {
+          if (kv[1] && typeof kv[1] === 'object') updates[bp + '/transactions_archive/' + kv[0]] = JSON.parse(JSON.stringify(kv[1]));
+        });
+      }
+      if (data.receipts && typeof data.receipts === 'object') {
+        Object.entries(data.receipts).forEach(function (kv) {
+          if (kv[1] !== undefined && kv[1] !== null) updates[bp + '/receipts/' + kv[0]] = kv[1];
+        });
       }
       dbUpdate(updates).then(function () { alert('Respaldo restaurado.'); });
     } catch (e) { alert('No se pudo leer el archivo: ' + e.message); }
@@ -3731,7 +4433,12 @@ function renameWallet(wid) {
   if (input === null) return;
   var name = input.trim();
   if (!name) { alert('Escribe un nombre válido.'); return; }
-  dbUpdate('wallets/' + wid + '/name', name);
+  /* v32 (G1): dbUpdate con un solo path exige un objeto como valor; pasar
+     el string directo hacía que fbDb.update(ref, string) rechazara y el
+     renombre quedara atascado en el outbox. Se sube {name} sobre el nodo
+     de la cartera (update() fusiona) y applyLocalChange ya actualiza el
+     nombre en memoria para esa ruta, así se ve sin recargar. */
+  dbUpdate('wallets/' + wid, { name: name });
 }
 async function deleteWallet(wid) {
   var w = walletData[wid] || {};
@@ -3779,31 +4486,25 @@ async function inviteToSpecificWallet(wid) {
   if (!email) return;
   email = email.trim().toLowerCase();
   if (!email) return;
-  var prev = currentWalletId;
-  currentWalletId = wid;
-  if (!$('inviteEmail')) {
-    /* Reutiliza la misma lógica de invitación sin depender del input oculto */
-    var w = walletData[wid];
-    if (w && w.ownerUid && w.ownerUid !== currentUser.uid) { currentWalletId = prev; alert('Solo el propietario de esta cartera conjunta puede invitar a otras personas.'); return; }
-    if (!navigator.onLine || !fbReady) { currentWalletId = prev; alert('Para invitar a alguien necesitas internet. Inténtalo cuando vuelvas a tener conexión.'); return; }
-    try {
-      var key = email.replace(/\./g, ',');
-      var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
-      if (!snap.exists()) { alert('No encontramos una cuenta de ControlGastos con ese correo. La persona debe entrar primero a la app con Google o correo.'); return; }
-      var inviteeUid = snap.val();
-      if (inviteeUid === currentUser.uid) { alert('Ese es tu propio correo.'); return; }
-      var updates = {};
-      updates['wallets/' + wid + '/members/' + inviteeUid] = true;
-      updates['users/' + inviteeUid + '/myWallets/' + wid] = true;
-      await dbUpdate(updates);
-      alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
-    } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
-    finally { currentWalletId = prev; }
-    return;
-  }
-  $('inviteEmail').value = email;
-  await inviteToWallet();
-  currentWalletId = prev;
+  /* v32 (M16): única implementación de invitar. La rama antigua que
+     dependía del input #inviteEmail (que nunca existió en el HTML) y la
+     función duplicada inviteToWallet() eran código muerto y se eliminaron:
+     nada las referenciaba salvo esa rama inalcanzable. */
+  var w = walletData[wid];
+  if (w && w.ownerUid && w.ownerUid !== currentUser.uid) { alert('Solo el propietario de esta cartera conjunta puede invitar a otras personas.'); return; }
+  if (!navigator.onLine || !fbReady) { alert('Para invitar a alguien necesitas internet. Inténtalo cuando vuelvas a tener conexión.'); return; }
+  try {
+    var key = email.replace(/\./g, ',');
+    var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
+    if (!snap.exists()) { alert('No encontramos una cuenta de ControlGastos con ese correo. La persona debe entrar primero a la app con Google o correo.'); return; }
+    var inviteeUid = snap.val();
+    if (inviteeUid === currentUser.uid) { alert('Ese es tu propio correo.'); return; }
+    var updates = {};
+    updates['wallets/' + wid + '/members/' + inviteeUid] = true;
+    updates['users/' + inviteeUid + '/myWallets/' + wid] = true;
+    await dbUpdate(updates);
+    alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
+  } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
 }
 function createWallet() {
   var name = ($('walletName').value || '').trim();
@@ -3819,31 +4520,6 @@ function createWallet() {
     alert('Cartera "' + name + '" creada. Ahora puedes invitar personas desde aquí.');
   });
 }
-async function inviteToWallet() {
-  if (currentWalletId === 'personal') { alert('Primero selecciona una cartera conjunta arriba (o crea una).'); return; }
-  var w = walletData[currentWalletId];
-  if (w && w.ownerUid && w.ownerUid !== currentUser.uid) {
-    alert('Solo el propietario de esta cartera conjunta puede invitar a otras personas.');
-    return;
-  }
-  var email = ($('inviteEmail').value || '').trim().toLowerCase();
-  if (!email) { alert('Escribe el correo de la persona a invitar.'); return; }
-  /* La invitación necesita internet: busca el uid por correo en Firebase. */
-  if (!navigator.onLine || !fbReady) { alert('Para invitar a alguien necesitas internet. Inténtalo cuando vuelvas a tener conexión.'); return; }
-  try {
-    var key = email.replace(/\./g, ',');
-    var snap = await fbDb.get(fbDb.ref(db, 'usersByEmail/' + key));
-    if (!snap.exists()) { alert('No encontramos una cuenta de ControlGastos con ese correo. La persona debe entrar primero a la app con Google o correo.'); return; }
-    var inviteeUid = snap.val();
-    if (inviteeUid === currentUser.uid) { alert('Ese es tu propio correo.'); return; }
-    var updates = {};
-    updates['wallets/' + currentWalletId + '/members/' + inviteeUid] = true;
-    updates['users/' + inviteeUid + '/myWallets/' + currentWalletId] = true;
-    await dbUpdate(updates);
-    alert('Invitación enviada: ' + email + ' ya puede ver esta cartera conjunta.');
-  } catch (e) { alert('No se pudo invitar: ' + (e.message || e)); }
-}
-
 /* ---------- Formulario de movimiento ---------- */
 var formKind = 'expense', formEditId = null, formEditTransferId = null, formAccountId = null, photoDataUrl = null;
 var DEFAULT_CATS = {
@@ -4012,11 +4688,16 @@ function fillFormForEdit(id) {
     var legs = Object.values(curTransactions()).filter(function (x) { return x.transferId === t.transferId; });
     var out = legs.find(function (x) { return x.type === 'transfer_out'; }) || t;
     var inn = legs.find(function (x) { return x.type === 'transfer_in'; });
+    /* v32 (M1): la comisión es una pata más con el mismo transferId
+       (categoría 'Comisión'); si no se pre-rellena, al guardar se borra
+       (bug conocido desde v15). */
+    var feeLeg = legs.find(function (x) { return x.type === 'expense' && x.category === 'Comisión'; });
     formKind = 'transfer';
     $('fDate').value = dateOnly(out.date);
     $('fFrom').value = out.accountId || '';
     if (inn) $('fTo').value = inn.accountId || '';
     $('fAmount').value = formatCurrencyValue(out.amount);
+    $('fFee').value = feeLeg ? formatCurrencyValue(feeLeg.amount) : '';
     $('fNote').value = out.note || ''; $('fTag').value = out.tag || ''; $('fDescription').value = out.description || '';
     $('btnDeleteTx').classList.remove('hidden');
     if ($('btnCloneTx')) $('btnCloneTx').classList.remove('hidden');
@@ -4443,6 +5124,19 @@ async function saveForm(keepOpen) {
         };
       }
       await dbUpdate(updates);
+      /* v32 (M9): el recibo también se sube en transferencias (a la pata
+         de salida, que es la que lo origina). Antes se marcaba hasPhoto
+         pero nunca se subía. */
+      if (pendingPhoto) {
+        var rPath = basePath() + '/receipts/' + outId;
+        receiptCache[rPath] = pendingPhoto;
+        if (fbReady && fbDb && db && navigator.onLine) {
+          fbDb.set(fbDb.ref(db, rPath), pendingPhoto).catch(function (e) { console.warn('No se pudo subir recibo:', e); });
+        }
+      }
+      /* v32 (M12): la comisión es un gasto de categoría 'Comisión' y debe
+         disparar la alerta de presupuesto como cualquier otro gasto. */
+      if (fee > 0) checkBudgetAlertAfterSave('Comisión', date);
     } else {
       if (!formAccountId) { $('formMsg').textContent = 'Elige una cuenta.'; return; }
       var tx = { ...common, accountId: formAccountId, type: formKind === 'income' ? 'income' : 'expense' };
@@ -4610,14 +5304,25 @@ async function deleteCurrentTx() {
   try {
     var updates = {};
     if (formEditTransferId) {
+      /* v32 (M9): al borrar la transferencia también se borran sus recibos
+         en Firebase (antes solo se limpiaba la caché local y quedaban
+         huérfanos). Se recogen los ids para borrarlos tras confirmar el
+         borrado de las patas. */
+      var receiptIds = [];
       Object.entries(curTransactions()).forEach(function (kv) {
         if (kv[1].transferId === formEditTransferId) {
           updates[bp + '/transactions/' + kv[0]] = null;
           updates[bp + '/deleted/' + kv[0]] = now;
           delete receiptCache[bp + '/receipts/' + kv[0]];
+          receiptIds.push(kv[0]);
         }
       });
       await dbUpdate(updates);
+      if (fbReady && fbDb && db && navigator.onLine) {
+        receiptIds.forEach(function (id) {
+          fbDb.set(fbDb.ref(db, bp + '/receipts/' + id), null).catch(function () { /* noop */ });
+        });
+      }
     } else {
       updates[bp + '/transactions/' + formEditId] = null;
       updates[bp + '/deleted/' + formEditId] = now;
@@ -4634,6 +5339,31 @@ async function deleteCurrentTx() {
 
 /* ---------- v22: Captura rápida en tabla (solo escritorio) ---------- */
 var qtRows = [];
+/* v32 (C18): tope de filas por pegado y proceso por lotes para no congelar
+   la pestaña. */
+var QT_PASTE_MAX_ROWS = 500;
+var QT_PASTE_CHUNK = 100;
+/* v32 (M25): fechas pegadas — acepta ISO (AAAA-MM-DD) y formato mexicano
+   DD/MM/AAAA o DD-MM-AAAA. Devuelve ISO o null si no se reconoce: nunca
+   se adivina "hoy" en silencio. */
+function qtParseDate(str) {
+  var s = String(str || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    var p = s.split('-');
+    var d0 = new Date(+p[0], +p[1] - 1, +p[2]);
+    if (d0.getFullYear() === +p[0] && d0.getMonth() === +p[1] - 1 && d0.getDate() === +p[2]) return s;
+    return null;
+  }
+  var m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (!m) return null;
+  var day = +m[1], mo = +m[2], y = +m[3];
+  if (y < 100) y += 2000;
+  if (mo < 1 || mo > 12 || day < 1 || day > 31) return null;
+  var d = new Date(y, mo - 1, day);
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== day) return null;
+  return y + '-' + String(mo).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+}
 function qtAccountsFor(kind) {
   var entries = Object.entries(curAccounts()).filter(function (kv) {
     if (!accVisible(kv[1])) return false;
@@ -4688,6 +5418,9 @@ function qtMakeRow(seed) {
     kind: kind,
     accountId: (s.accountId && accs.some(function (a) { return a._id === s.accountId; })) ? s.accountId : firstAcc,
     toAccountId: (s.toAccountId && accs.some(function (a) { return a._id === s.toAccountId; })) ? s.toAccountId : secondAcc,
+    /* v32 (M26): transferencia pegada sin destino explícito — queda
+       marcada "destino por confirmar" hasta que se elige el destino. */
+    toConfirm: kind === 'transfer' && !!s.toConfirm,
     category: (s.category && cats.indexOf(s.category) >= 0) ? s.category : (cats[0] || 'General'),
     subcategory: s.subcategory || '',
     amount: s.amount || '',
@@ -4696,6 +5429,35 @@ function qtMakeRow(seed) {
 }
 var _cgDashWin = null;
 var _cgDashSyncTimer = null;
+var _cgDashLastFingerprint = null;
+/* v32 (M22): huella barata de los datos que van al Dashboard (conteos +
+   hash de id/updatedAt/importe/fecha por movimiento, presupuestos y
+   saldos). Es O(n) en lectura, pero evita re-serializar todo el historial
+   y reescribir localStorage en cada pintado: el payload solo se escribe
+   cuando la huella cambia. */
+function dashFingerprint() {
+  var h = 2166136261;
+  var mix = function (str) {
+    str = String(str);
+    for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    h ^= 124; h = Math.imul(h, 16777619);
+  };
+  mix(currentWalletId);
+  var txs = curTransactions();
+  mix(Object.keys(txs).length);
+  Object.keys(txs).sort().forEach(function (id) {
+    var t = txs[id] || {};
+    mix(id); mix(t.updatedAt || t.createdAt || 0); mix(t.amount || 0); mix(t.date || '');
+  });
+  var accs = curAccounts();
+  mix(Object.keys(accs).length);
+  Object.keys(accs).sort().forEach(function (id) { mix(id); mix((accs[id] || {}).name || ''); });
+  var b = curBudgets();
+  Object.keys(b).sort().forEach(function (k) { mix(k); mix((b[k] || {}).limit || 0); });
+  var bals = balances();
+  Object.keys(bals).sort().forEach(function (k) { mix(k); mix(bals[k]); });
+  return (h >>> 0).toString(36) + ':' + Object.keys(txs).length;
+}
 
 function syncDashboardPayload() {
   if (!currentUser) return false;
@@ -4742,9 +5504,20 @@ function syncDashboardPayload() {
     balances: balances()
   };
   try {
-    localStorage.setItem('cg_dashboard_payload', JSON.stringify(payload));
+    var json = JSON.stringify(payload);
+    /* v32 (M22): avisar si el payload supera la cuota de localStorage
+       (~5 MB) en vez de fallar en silencio. */
+    if (json.length > 4500000) {
+      showToast('El tablero no se actualizó: hay demasiados datos para el almacenamiento del navegador (' + (json.length / 1048576).toFixed(1) + ' MB).', 'warn');
+      return false;
+    }
+    localStorage.setItem('cg_dashboard_payload', json);
+    _cgDashLastFingerprint = dashFingerprint();
     return true;
   } catch (e) {
+    if (e && (e.name === 'QuotaExceededError' || /quota/i.test(String(e.message || e)))) {
+      showToast('El tablero no se actualizó: se acabó el almacenamiento del navegador.', 'warn');
+    }
     return false;
   }
 }
@@ -4757,8 +5530,15 @@ function scheduleDashboardSync() {
     try { hasDash = !!localStorage.getItem('cg_dashboard_payload'); } catch (e) {}
   }
   if (!hasDash) return;
+  /* v32 (M22): no re-serializar en cada pintado. Si la huella no cambió
+     desde el último payload escrito, no hay nada que sincronizar. */
+  if (_cgDashLastFingerprint !== null && _cgDashLastFingerprint === dashFingerprint()) return;
   if (_cgDashSyncTimer) clearTimeout(_cgDashSyncTimer);
-  _cgDashSyncTimer = setTimeout(syncDashboardPayload, 350);
+  _cgDashSyncTimer = setTimeout(function () {
+    _cgDashSyncTimer = null;
+    if (_cgDashLastFingerprint !== null && _cgDashLastFingerprint === dashFingerprint()) return;
+    syncDashboardPayload();
+  }, 350);
 }
 
 function openDesktopDashboard() {
@@ -4766,9 +5546,13 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=31', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=32', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
+  } else {
+    /* v32 (M20): window.open devuelve null si el navegador bloquea el
+       popup — avisar cómo permitirlo en vez de no hacer nada. */
+    alert('El navegador bloqueó la ventana del tablero.\n\nPermite las ventanas emergentes para este sitio (suele haber un icono en la barra de direcciones) y vuelve a tocar "Dashboard".');
   }
 }
 function openQuickTable() {
@@ -4803,7 +5587,9 @@ function qtRenderRows() {
     if (r.kind === 'transfer') {
       var toOpts = qtAccountOptionsHTML(accs, r.toAccountId);
       accCell = '<div class="qt-acc-pair"><select onchange="qtSetField(' + idx + ',\'accountId\',this.value)">' + accOpts + '</select>' +
-        '<span>→</span><select onchange="qtSetField(' + idx + ',\'toAccountId\',this.value)">' + toOpts + '</select></div>';
+        '<span>→</span><select onchange="qtSetField(' + idx + ',\'toAccountId\',this.value)">' + toOpts + '</select></div>' +
+        /* v32 (M26): destino sin confirmar en una transferencia pegada. */
+        (r.toConfirm ? '<div class="qt-warn" title="Elige la cuenta destino para confirmar esta transferencia">⚠ destino por confirmar</div>' : '');
     } else {
       accCell = '<select onchange="qtSetField(' + idx + ',\'accountId\',this.value)">' + accOpts + '</select>';
     }
@@ -4834,8 +5620,8 @@ function qtRenderRows() {
       '<td><input class="qt-amt" type="text" inputmode="decimal" placeholder="0.00" value="' + esc(r.amount) + '" oninput="qtSetField(' + idx + ',\'amount\',this.value)"></td>' +
       '<td><input type="text" placeholder="Opcional" value="' + esc(r.note) + '" oninput="qtSetField(' + idx + ',\'note\',this.value)" onkeydown="qtNoteKeydown(event,' + idx + ')"></td>' +
       '<td><div class="qt-row-acts">' +
-        '<button type="button" class="qt-icon-btn" title="Duplicar fila" onclick="qtAddRow(' + idx + ')">⧉</button>' +
-        '<button type="button" class="qt-icon-btn del" title="Quitar fila" onclick="qtRemoveRow(' + idx + ')">✕</button>' +
+        '<button type="button" class="qt-icon-btn" title="Duplicar fila" aria-label="Duplicar fila" onclick="qtAddRow(' + idx + ')">⧉</button>' +
+        '<button type="button" class="qt-icon-btn del" title="Quitar fila" aria-label="Quitar fila" onclick="qtRemoveRow(' + idx + ')">✕</button>' +
       '</div></td>' +
       '</tr>';
   });
@@ -4845,12 +5631,19 @@ function qtRenderRows() {
 function qtSetField(idx, key, val) {
   if (!qtRows[idx]) return;
   qtRows[idx][key] = val;
+  if (key === 'toAccountId' && qtRows[idx].toConfirm) {
+    /* v32 (M26): elegir el destino confirma la transferencia pegada. */
+    qtRows[idx].toConfirm = false;
+    var tr = document.querySelectorAll('#qtBody tr')[idx];
+    var w = tr && tr.querySelector('.qt-warn');
+    if (w) w.remove();
+  }
   if (key === 'amount') qtUpdateSummary();
 }
 function qtSetKind(idx, kind) {
   if (!qtRows[idx]) return;
   var prev = qtRows[idx];
-  qtRows[idx] = qtMakeRow({ date: prev.date, kind: kind, accountId: prev.accountId, amount: prev.amount, note: prev.note });
+  qtRows[idx] = qtMakeRow({ date: prev.date, kind: kind, accountId: prev.accountId, toAccountId: prev.toAccountId, toConfirm: prev.toConfirm, amount: prev.amount, note: prev.note });
   qtRenderRows();
 }
 function qtSetCat(idx, cat) {
@@ -4888,57 +5681,100 @@ function qtNoteKeydown(ev, idx) {
     }
   }
 }
-function qtParsePastedText(text) {
-  var lines = String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
-  var out = [];
-  var allAccs = qtAccountsFor('expense');
+/* v32 (M25/M26/C18): devuelve { rows, discarded, truncated, totalLines }.
+   - Fechas ISO o mexicanas (DD/MM/AAAA, DD-MM-AAAA); una fecha con
+     formato de fecha que no se reconoce descarta la fila (nunca "hoy").
+   - Filas inválidas se listan en `discarded` con su motivo, no se tiran
+     en silencio.
+   - La cuenta por nombre exige coincidencia exacta o única por subcadena;
+     si hay varias o ninguna, la fila se marca "cuenta no reconocida".
+   - El formato de 7 columnas no trae cuenta destino: la transferencia
+     pegada queda marcada "destino por confirmar" (M26).
+   - Tope de QT_PASTE_MAX_ROWS filas por pegado, procesadas por lotes. */
+async function qtParsePastedText(text, onProgress) {
+  var allLines = String(text || '').split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+  var totalLines = allLines.length;
+  var truncated = false;
+  var lines = allLines;
+  if (lines.length > QT_PASTE_MAX_ROWS) { lines = lines.slice(0, QT_PASTE_MAX_ROWS); truncated = true; }
+  var out = [], discarded = [];
+  /* v32 (M26): la cuenta se busca entre TODAS las visibles (incluidas
+     tarjetas, válidas como destino de transferencia). */
+  var allAccs = qtAccountsFor('transfer');
   var findAccId = function (name) {
     var q = normText(name || '');
-    if (!q) return '';
-    var m = allAccs.find(function (a) { return normText(a.name) === q; }) ||
-            allAccs.find(function (a) { return normText(a.name).indexOf(q) >= 0; });
-    return m ? m._id : '';
+    if (!q) return { id: '', status: 'empty' };
+    var exact = allAccs.filter(function (a) { return normText(a.name) === q; });
+    if (exact.length === 1) return { id: exact[0]._id, status: 'ok' };
+    if (exact.length > 1) return { id: '', status: 'ambiguous' };
+    var sub = allAccs.filter(function (a) { return normText(a.name).indexOf(q) >= 0; });
+    if (sub.length === 1) return { id: sub[0]._id, status: 'ok' };
+    if (sub.length > 1) return { id: '', status: 'ambiguous' };
+    return { id: '', status: 'unknown' };
   };
-  lines.forEach(function (line) {
+  var dateLike = function (s) { return /^\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}$/.test(String(s || '').trim()); };
+  var parseOne = function (line) {
     var cols = line.indexOf('\t') >= 0 ? line.split('\t') : line.split(';');
     if (cols.length < 2) cols = line.split(',');
     cols = cols.map(function (c) { return c.trim(); });
     /* Saltar encabezados típicos */
-    if (/^(fecha|date)$/i.test(cols[0])) return;
+    if (/^(fecha|date)$/i.test(cols[0])) return null;
     var rowSeed = {};
     if (cols.length >= 6) {
       /* Fecha | Tipo | Cuenta | Categoría | Subcategoría | Importe | Nota */
-      if (/^\d{4}-\d{2}-\d{2}$/.test(cols[0])) rowSeed.date = cols[0];
+      var d0 = qtParseDate(cols[0]);
+      if (d0) rowSeed.date = d0;
+      else if (String(cols[0] || '').trim() !== '') return { discard: 'Fecha no reconocida: "' + cols[0] + '" (usa AAAA-MM-DD o DD/MM/AAAA)' };
       var kt = normText(cols[1]);
       rowSeed.kind = kt.indexOf('ingr') >= 0 ? 'income' : (kt.indexOf('trans') >= 0 ? 'transfer' : 'expense');
-      var aid = findAccId(cols[2]); if (aid) rowSeed.accountId = aid;
+      var acc = findAccId(cols[2]);
+      if (acc.status === 'ok') rowSeed.accountId = acc.id;
+      else if (acc.status === 'empty') { /* sin cuenta: usa la primera visible (como antes) */ }
+      else return { discard: 'Cuenta no reconocida: "' + cols[2] + '"' + (acc.status === 'ambiguous' ? ' (varias cuentas coinciden)' : '') };
+      if (rowSeed.kind === 'transfer') rowSeed.toConfirm = true;
       if (cols[3]) rowSeed.category = cols[3];
       if (cols[4]) rowSeed.subcategory = cols[4];
       rowSeed.amount = cols[5];
       if (cols[6]) rowSeed.note = cols[6];
     } else if (cols.length >= 3) {
-      /* Formato compacto: Fecha | Categoría | Importe | Nota (opcional) */
-      if (/^\d{4}-\d{2}-\d{2}$/.test(cols[0])) {
-        rowSeed.date = cols[0];
+      /* Formato compacto: Fecha | Categoría | Importe | Nota (opcional),
+         o sin fecha: Categoría | Importe | Nota. */
+      var d1 = qtParseDate(cols[0]);
+      if (d1) {
+        rowSeed.date = d1;
         rowSeed.category = cols[1];
         rowSeed.amount = cols[2];
         if (cols[3]) rowSeed.note = cols[3];
+      } else if (dateLike(cols[0])) {
+        return { discard: 'Fecha no reconocida: "' + cols[0] + '" (usa AAAA-MM-DD o DD/MM/AAAA)' };
       } else {
         rowSeed.category = cols[0];
         rowSeed.amount = cols[1];
         if (cols[2]) rowSeed.note = cols[2];
       }
     } else if (cols.length === 2) {
+      /* 2 columnas: Nota | Importe (la primera columna es la NOTA, no la
+         categoría — ver ayuda de la tabla). Sin fecha: hoy. */
       rowSeed.note = cols[0];
       rowSeed.amount = cols[1];
     }
     var n = parseAmount(rowSeed.amount);
-    if (!isNaN(n) && n > 0) {
-      rowSeed.amount = String(Math.round(n * 100) / 100);
-      out.push(qtMakeRow(rowSeed));
+    if (isNaN(n) || n <= 0) return { discard: 'Importe no válido: "' + (rowSeed.amount == null ? '' : rowSeed.amount) + '"' };
+    rowSeed.amount = String(Math.round(n * 100) / 100);
+    return { row: qtMakeRow(rowSeed) };
+  };
+  for (var start = 0; start < lines.length; start += QT_PASTE_CHUNK) {
+    var end = Math.min(start + QT_PASTE_CHUNK, lines.length);
+    for (var i = start; i < end; i++) {
+      var res = parseOne(lines[i]);
+      if (!res) continue;
+      if (res.discard) discarded.push({ line: i + 1, reason: res.discard });
+      else if (res.row) out.push(res.row);
     }
-  });
-  return out;
+    if (onProgress) onProgress(end, lines.length);
+    if (end < lines.length) await new Promise(function (r) { setTimeout(r, 0); });
+  }
+  return { rows: out, discarded: discarded, truncated: truncated, totalLines: totalLines };
 }
 async function qtPasteFromClipboard() {
   var text = '';
@@ -4951,17 +5787,31 @@ async function qtPasteFromClipboard() {
     text = prompt('Pega aquí las filas copiadas de Excel (columnas separadas por Tab o coma):') || '';
   }
   if (!text.trim()) return;
-  var parsed = qtParsePastedText(text);
-  if (!parsed.length) {
-    $('qtMsg').textContent = 'No se detectaron filas válidas con importe. Usa formato: Fecha, Categoría, Importe, Nota (o 7 columnas).';
+  $('qtMsg').textContent = 'Procesando pegado…';
+  var parsed = await qtParsePastedText(text, function (done, total) {
+    $('qtMsg').textContent = 'Procesando pegado… ' + done + '/' + total + ' filas';
+  });
+  /* v32 (M25): lista de filas descartadas con su motivo. */
+  var discardedText = '';
+  if (parsed.discarded.length) {
+    var shown = parsed.discarded.slice(0, 10).map(function (d) { return 'Fila ' + d.line + ': ' + d.reason; });
+    discardedText = 'Filas descartadas (' + parsed.discarded.length + '): ' + shown.join(' | ') +
+      (parsed.discarded.length > 10 ? ' | …y ' + (parsed.discarded.length - 10) + ' más.' : '');
+  }
+  if (!parsed.rows.length) {
+    $('qtMsg').textContent = 'No se detectaron filas válidas con importe. Usa formato: Fecha, Categoría, Importe, Nota (o 7 columnas).' +
+      (discardedText ? ' ' + discardedText : '');
     return;
   }
   /* Reemplaza filas vacías iniciales si no se ha capturado nada */
   var nonEmpty = qtRows.filter(function (r) { return String(r.amount || '').trim() !== ''; });
-  qtRows = nonEmpty.concat(parsed);
+  qtRows = nonEmpty.concat(parsed.rows);
   qtRenderRows();
-  $('qtMsg').textContent = '';
-  showToast(parsed.length + (parsed.length === 1 ? ' fila pegada' : ' filas pegadas'), 'ok');
+  var msg = parsed.rows.length + (parsed.rows.length === 1 ? ' fila pegada' : ' filas pegadas');
+  if (parsed.truncated) msg += ' (límite de ' + QT_PASTE_MAX_ROWS + ' filas por pegado; se ignoraron ' + (parsed.totalLines - QT_PASTE_MAX_ROWS) + ' filas)';
+  if (parsed.discarded.length) msg += ' · ' + parsed.discarded.length + (parsed.discarded.length === 1 ? ' fila descartada' : ' filas descartadas') + ' (ver detalle abajo)';
+  showToast(msg, 'ok');
+  $('qtMsg').textContent = discardedText;
 }
 function qtUpdateSummary() {
   var valid = 0, inc = 0, exp = 0, tr = 0;
@@ -4999,6 +5849,12 @@ async function saveQuickTable() {
       return;
     }
     if (r.kind === 'transfer') {
+      /* v32 (M26): una transferencia pegada sin destino confirmado no se
+         guarda con la segunda cuenta visible en silencio. */
+      if (r.toConfirm) {
+        $('qtMsg').textContent = 'Fila ' + (i + 1) + ': confirma la cuenta destino de la transferencia (elige el destino en la lista).';
+        return;
+      }
       if (!r.toAccountId || r.accountId === r.toAccountId) {
         $('qtMsg').textContent = 'Fila ' + (i + 1) + ': en transferencia las cuentas origen y destino deben ser distintas.';
         return;
@@ -5040,17 +5896,37 @@ async function saveQuickTable() {
       if (type === 'expense') touchedExpenseCats.push({ cat: baseRec.category, date: baseRec.date });
     }
   });
+  /* v32 (M24): foto del estado antes del pintado optimista de dbUpdate,
+     para poder revertirlo si la persistencia falla. */
+  var prevTxs = {};
+  Object.entries(curTransactions()).forEach(function (kv) { prevTxs[kv[0]] = { ...kv[1] }; });
   try {
     await dbUpdate(updates);
     qtRows = [];
     closeQuickTable();
     showToast(filled.length + (filled.length === 1 ? ' movimiento guardado' : ' movimientos guardados'), 'ok');
     if (touchedExpenseCats.length) {
-      var last = touchedExpenseCats[touchedExpenseCats.length - 1];
-      setTimeout(function () { checkBudgetAlertAfterSave(last.cat, last.date); }, 1800);
+      /* v32 (M12): alertar por TODAS las categorías de gasto guardadas,
+         no solo la última; escalonadas para que cada aviso se vea. */
+      var seenCats = {};
+      var toCheck = touchedExpenseCats.filter(function (c) {
+        var k = c.cat + '|' + String(c.date || '').slice(0, 7);
+        if (seenCats[k]) return false;
+        seenCats[k] = true;
+        return true;
+      });
+      toCheck.forEach(function (c, i) {
+        setTimeout(function () { checkBudgetAlertAfterSave(c.cat, c.date); }, 1800 + i * 4500);
+      });
     }
   } catch (e) {
-    $('qtMsg').textContent = 'No se pudieron guardar: ' + (e.message || e);
+    /* v32 (M24): revertir el pintado optimista — restaurar en memoria el
+       estado previo y re-renderizar, para no dejar filas fantasma. */
+    var live = curTransactions();
+    Object.keys(live).forEach(function (k) { if (!prevTxs.hasOwnProperty(k)) delete live[k]; });
+    Object.keys(prevTxs).forEach(function (k) { live[k] = prevTxs[k]; });
+    render();
+    $('qtMsg').textContent = 'No se pudieron guardar: ' + (e.message || e) + ' Se restauró la vista anterior; ningún movimiento se guardó.';
   }
 }
 
@@ -5139,6 +6015,9 @@ async function onImportFile(ev) {
     importParsed = parseExcelRows(rows);
     if (!importParsed.txs.length) { $('importMsg').textContent = 'No se encontraron movimientos válidos en el archivo.'; return; }
     $('importPreview').innerHTML = '<h3>Vista previa</h3><pre class="preview">' + esc(importParsed.previewText) + '</pre>' +
+      /* v32 (G6): los duplicados exactos no se importan por defecto; se
+         pueden incluir marcando esta casilla. */
+      (importParsed.dupCount > 0 ? '<label class="small"><input type="checkbox" id="importIncludeDup"> Importar también los ' + importParsed.dupCount + ' duplicados exactos</label>' : '') +
       '<p class="small">Se importará a "Mi cartera" (cartera personal).</p>';
     $('btnConfirmImport').classList.remove('hidden');
     $('importMsg').textContent = '';
@@ -5149,7 +6028,7 @@ async function onImportFile(ev) {
    6 tipo, 7 etiqueta, 8 descripción, 9 importe duplicado (ignorar),
    10 moneda, 11 duplicado (ignorar). */
 function parseExcelRows(rows) {
-  var txs = [], counts = { income: 0, expense: 0, transfer_in: 0, transfer_out: 0 }, skipped = 0;
+  var txs = [], skipped = 0;
   rows.forEach(function (r, idx) {
     if (!r || idx === 0) return; /* fila 0 = encabezados */
     var type = TYPE_MAP[String(r[6] || '').trim()];
@@ -5169,24 +6048,6 @@ function parseExcelRows(rows) {
       tag: String(r[7] == null ? '' : r[7]).trim(),
       description: String(r[8] == null ? '' : r[8]).trim()
     });
-    counts[type]++;
-  });
-  /* Emparejar transferencias por misma fecha + importe + tipos opuestos. */
-  var outs = {}, ins = {};
-  txs.forEach(function (t) {
-    var key = t.date + '|' + t.amount.toFixed(2);
-    if (t.type === 'transfer_out') (outs[key] = outs[key] || []).push(t);
-    if (t.type === 'transfer_in') (ins[key] = ins[key] || []).push(t);
-  });
-  var paired = 0, unpaired = 0;
-  Object.keys(outs).forEach(function (key) {
-    var oList = outs[key] || [], iList = ins[key] || [];
-    var n = Math.min(oList.length, iList.length);
-    for (var i = 0; i < n; i++) {
-      var tid = uid();
-      oList[i].transferId = tid; iList[i].transferId = tid; paired++;
-    }
-    unpaired += (oList.length - n) + (iList.length - n);
   });
   /* Cuentas nuevas (las existentes se reutilizan por nombre). */
   var newAccounts = {};
@@ -5197,46 +6058,158 @@ function parseExcelRows(rows) {
       newAccounts[t.account] = { id: uid(), type: accountTypeFor(t.account) };
     }
   });
-  /* Saldos resultantes = saldos actuales (cartera personal) + movimientos importados. */
+  var nameToId = {};
+  Object.entries(accounts).forEach(function (kv) { nameToId[kv[1].name] = kv[0]; });
+  Object.entries(newAccounts).forEach(function (kv) { nameToId[kv[0]] = kv[1].id; });
+  /* v32 (G6): detectar duplicados exactos contra los movimientos que ya
+     existen (misma fecha + importe a centavos + cuenta + tipo + categoría
+     + nota + descripción). El tipo es parte de la clave: las dos patas de
+     una transferencia (salida y entrada) comparten fecha, importe y
+     categoría pero son movimientos distintos. Los duplicados se marcan y
+     NO se importan por defecto; también se detectan duplicados dentro
+     del propio archivo. */
+  var dupKeyOf = function (date, amount, accountId, type, category, note, description) {
+    return [String(date).slice(0, 10), (+amount || 0).toFixed(2), accountId || '', type || '', normText(category || ''), normText(note || ''), normText(description || '')].join('|');
+  };
+  var seenKeys = {};
+  Object.values(transactions).forEach(function (tx) {
+    if (!tx || !tx.date) return;
+    seenKeys[dupKeyOf(tx.date, tx.amount, tx.accountId, tx.type, tx.category, tx.note, tx.description)] = true;
+  });
+  var dupCount = 0, dupList = [];
+  txs.forEach(function (t) {
+    t.accountId = nameToId[t.account] || '';
+    var k = dupKeyOf(t.date, t.amount, t.accountId, t.type, t.category, t.note, t.description);
+    if (seenKeys[k]) {
+      t.duplicate = true;
+      dupCount++;
+      if (dupList.length < 10) dupList.push(t);
+    } else {
+      seenKeys[k] = true;
+    }
+  });
+  var importable = txs.filter(function (t) { return !t.duplicate; });
+  var counts = { income: 0, expense: 0, transfer_in: 0, transfer_out: 0 };
+  importable.forEach(function (t) { counts[t.type]++; });
+  /* Emparejar transferencias por misma fecha + importe + tipos opuestos.
+     v32 (G6): si hay varias patas candidatas, se prefiere emparejar
+     cuentas DISTINTAS (una transferencia real nunca va de una cuenta a
+     sí misma); si la cuenta se desconoce (vacía) también vale. Las que
+     quedan sin pareja se listan como "sin contraparte". Antes solo se
+     recorrían las claves con salida: las entradas huérfanas sin salida
+     no se contaban como sueltas. */
+  var outs = {}, ins = {};
+  importable.forEach(function (t) {
+    var key = t.date + '|' + t.amount.toFixed(2);
+    if (t.type === 'transfer_out') (outs[key] = outs[key] || []).push(t);
+    if (t.type === 'transfer_in') (ins[key] = ins[key] || []).push(t);
+  });
+  var paired = 0, unpaired = 0, unpairedList = [];
+  var allKeys = {};
+  Object.keys(outs).forEach(function (k) { allKeys[k] = true; });
+  Object.keys(ins).forEach(function (k) { allKeys[k] = true; });
+  Object.keys(allKeys).forEach(function (key) {
+    var oList = outs[key] || [], iList = ins[key] || [];
+    var usedIn = {};
+    oList.forEach(function (o) {
+      var pick = -1;
+      var j;
+      for (j = 0; j < iList.length; j++) {
+        if (usedIn[j]) continue;
+        if (o.account !== iList[j].account) { pick = j; break; }
+      }
+      if (pick < 0) {
+        for (j = 0; j < iList.length; j++) {
+          if (usedIn[j]) continue;
+          if (!o.account || !iList[j].account) { pick = j; break; }
+        }
+      }
+      if (pick >= 0) {
+        usedIn[pick] = true;
+        var tid = uid();
+        o.transferId = tid; iList[pick].transferId = tid; paired++;
+      } else {
+        unpaired++;
+        if (unpairedList.length < 10) unpairedList.push(o);
+      }
+    });
+    iList.forEach(function (t, j) {
+      if (!usedIn[j]) {
+        unpaired++;
+        if (unpairedList.length < 10) unpairedList.push(t);
+      }
+    });
+  });
+  /* Saldos resultantes = saldos actuales (cartera personal) + movimientos importados.
+     v32 (M5): incluye el initialBalance de cada cuenta (antes arrancaba en 0). */
   var bals = {};
-  Object.keys(accounts).forEach(function (id) { bals[id] = 0; });
+  Object.keys(accounts).forEach(function (id) { bals[id] = +(accounts[id].initialBalance || 0); });
   Object.values(transactions).forEach(function (tx) {
     if (tx.accountId && bals[tx.accountId] !== undefined) bals[tx.accountId] += signed(tx);
   });
-  var nameToId = {};
-  Object.entries(accounts).forEach(function (kv) { nameToId[kv[1].name] = kv[0]; });
-  Object.entries(newAccounts).forEach(function (kv) { nameToId[kv[0]] = kv[1].id; bals[kv[1].id] = 0; });
-  txs.forEach(function (t) {
+  Object.entries(newAccounts).forEach(function (kv) { if (bals[kv[1].id] === undefined) bals[kv[1].id] = 0; });
+  importable.forEach(function (t) {
     var id = nameToId[t.account];
     if (id) bals[id] = (bals[id] || 0) + (t.type === 'income' || t.type === 'transfer_in' ? t.amount : -t.amount);
   });
+  var newNames = [];
+  importable.forEach(function (t) {
+    if (t.account && newAccounts[t.account] && newNames.indexOf(t.account) < 0) newNames.push(t.account);
+  });
   var lines = [];
-  lines.push('Movimientos a importar: ' + txs.length);
+  lines.push('Movimientos a importar: ' + importable.length + (dupCount ? ' (de ' + txs.length + ' leídos; ' + dupCount + ' duplicados exactos no se importarán)' : ''));
   lines.push('Ingresos: ' + counts.income + ' · Gastos: ' + counts.expense);
   lines.push('Transferencias de salida: ' + counts.transfer_out + ' · de entrada: ' + counts.transfer_in);
-  lines.push('Transferencias emparejadas: ' + paired + ' · sueltas (sin pareja): ' + unpaired);
+  lines.push('Transferencias emparejadas: ' + paired + ' · sueltas (sin contraparte): ' + unpaired);
+  unpairedList.forEach(function (t) {
+    lines.push('  · sin contraparte: ' + t.date + ' · ' + (t.type === 'transfer_out' ? 'Salida' : 'Entrada') + ' ' + fmt(t.amount) + ' · ' + (t.account || 'Sin cuenta'));
+  });
+  if (unpaired > unpairedList.length) lines.push('  · …y ' + (unpaired - unpairedList.length) + ' sueltas más.');
+  if (dupCount) {
+    lines.push('Duplicados exactos (ya existen, no se importarán): ' + dupCount);
+    dupList.forEach(function (t) {
+      lines.push('  · duplicado: ' + t.date + ' · ' + fmt(t.amount) + ' · ' + (t.account || 'Sin cuenta') + ' · ' + t.category);
+    });
+    if (dupCount > dupList.length) lines.push('  · …y ' + (dupCount - dupList.length) + ' duplicados más.');
+  }
   lines.push('Filas saltadas: ' + skipped);
-  lines.push('Cuentas nuevas: ' + Object.keys(newAccounts).length + (Object.keys(newAccounts).length ? ' (' + Object.keys(newAccounts).join(', ') + ')' : ''));
+  lines.push('Cuentas nuevas: ' + newNames.length + (newNames.length ? ' (' + newNames.join(', ') + ')' : ''));
   lines.push('');
   lines.push('Saldos resultantes por cuenta:');
   Object.keys(bals).sort().forEach(function (id) {
     var name = (accounts[id] && accounts[id].name) || Object.keys(newAccounts).find(function (n) { return newAccounts[n].id === id; }) || id;
     lines.push('  ' + name + ': ' + fmt(bals[id]));
   });
-  return { txs: txs, newAccounts: newAccounts, previewText: lines.join('\n') };
+  return { txs: txs, newAccounts: newAccounts, previewText: lines.join('\n'), dupCount: dupCount };
 }
 async function confirmImport() {
   if (!importParsed) return;
   $('importMsg').textContent = 'Importando...';
   try {
+    /* v32 (G6): por defecto NO se importan los duplicados exactos. */
+    var includeDup = !!($('importIncludeDup') && $('importIncludeDup').checked);
     var updates = {};
     var nameToId = {};
     Object.entries(accounts).forEach(function (kv) { nameToId[kv[1].name] = kv[0]; });
+    var imported = 0;
+    var usedNewAccounts = {};
+    importParsed.txs.forEach(function (t) {
+      if (t.duplicate && !includeDup) return;
+      imported++;
+      if (importParsed.newAccounts[t.account]) usedNewAccounts[t.account] = true;
+    });
+    /* Solo se crean las cuentas nuevas que realmente se van a usar. */
     Object.entries(importParsed.newAccounts).forEach(function (kv) {
+      if (!usedNewAccounts[kv[0]]) return;
       nameToId[kv[0]] = kv[1].id;
       updates['users/' + currentUser.uid + '/accounts/' + kv[1].id] = { name: kv[0], type: kv[1].type, createdAt: Date.now() };
     });
+    if (!imported) {
+      $('importMsg').textContent = 'No se importó nada: todos los movimientos ya existían (duplicados). Marca "Importar también los duplicados" si quieres importarlos igualmente.';
+      return;
+    }
     importParsed.txs.forEach(function (t) {
+      if (t.duplicate && !includeDup) return;
       var tx = {
         date: t.date, accountId: nameToId[t.account] || '', category: t.category,
         subcategory: t.subcategory, note: t.note, amount: t.amount, type: t.type,
@@ -5247,7 +6220,7 @@ async function confirmImport() {
     });
     await dbUpdate(updates);
     closeImport();
-    alert('Importación completa: ' + importParsed.txs.length + ' movimientos importados a Mi cartera.');
+    alert('Importación completa: ' + imported + ' movimientos importados a Mi cartera.');
     importParsed = null;
   } catch (e) { $('importMsg').textContent = 'No se pudo importar: ' + (e.message || e); }
 }
@@ -5307,20 +6280,24 @@ function wireUp() {
   $('fAmount').addEventListener('blur', function () { formatCurrencyInput(this, true); });
   $('fFee').addEventListener('input', function () { formatCurrencyInput(this, false); });
   $('fFee').addEventListener('blur', function () { formatCurrencyInput(this, true); });
-  $('syncPill').addEventListener('click', forceFullSync);
+  $('syncPill').addEventListener('click', function () { if (deadLetter.length) showDeadLetter(); else forceFullSync(); });
   $('fPhoto').addEventListener('change', onPhotoChange);
   $('btnSave').addEventListener('click', function () { saveForm(false); });
   $('btnSaveContinue').addEventListener('click', function () { saveForm(true); });
   $('btnCancelForm').addEventListener('click', closeForm);
   $('btnCloseForm').addEventListener('click', closeForm);
-  if ($('transSearch')) $('transSearch').addEventListener('input', function (e) { transSearchQuery = e.target.value; renderTrans(); });
+  /* v32 (C10): referencia muerta eliminada — no existe ningún elemento
+     #transSearch en index.html; la búsqueda real es #noteSearch con
+     onSearch (y transSearchQuery queda siempre en ''). */
   $('btnCloseAccEdit').addEventListener('click', closeAccEdit);
   $('btnSaveAccEdit').addEventListener('click', saveAccountEdit);
   $('btnDeleteAccEdit').addEventListener('click', function () {
     if (!editingAccId) return;
-    if (countAccountTxs(editingAccId) > 0) { deleteAccount(editingAccId); return; } /* avisa y no borra; el modal queda abierto */
+    /* v32 (C11): deleteAccount ya avisa y no borra si la cuenta tiene
+       movimientos (el modal queda abierto); sin movimientos pide
+       confirmación y borra. Una sola llamada, sin ramas duplicadas. */
     deleteAccount(editingAccId);
-    closeAccEdit();
+    if (countAccountTxs(editingAccId) === 0) closeAccEdit();
   });
   /* Cerrar el menú ⋯ de cuenta al tocar fuera de él. */
   document.addEventListener('click', function (e) {
@@ -5475,10 +6452,22 @@ function initBackNavigation() {
 restoreUIState();
 wireUp();
 initBackNavigation();
-/* v18: arranque instantáneo desde IndexedDB si ya hubo sesión, sin parpadeo del login */
-if (getSavedSessionFlag() === '0') {
-  setLoggedIn(false);
-} else {
+/* v32 (M13): arranque coordinado en una sola decisión de sesión.
+   Antes corrían en paralelo enterOfflineMode() e initFirebase() y
+   onAuthStateChanged podía pintar el login antes de que lo local
+   resolviera (flash). Ahora: primero se decide la sesión local y
+   DESPUÉS arranca Firebase; initFirebase ya no compite con el pintado
+   inicial. Si no hay sesión guardada, se muestra el login y Firebase
+   arranca igual para poder entrar. */
+var bootStarted = false;
+function bootApp() {
+  if (bootStarted) return;
+  bootStarted = true;
+  if (getSavedSessionFlag() === '0') {
+    setLoggedIn(false);
+    initFirebase();
+    return;
+  }
   enterOfflineMode().then(function (ok) {
     if (ok) {
       setSavedSessionFlag(true);
@@ -5486,6 +6475,10 @@ if (getSavedSessionFlag() === '0') {
     } else if (!currentUser) {
       setLoggedIn(false);
     }
+    initFirebase();
+  }).catch(function () {
+    if (!currentUser) setLoggedIn(false);
+    initFirebase();
   });
 }
-initFirebase();
+bootApp();
