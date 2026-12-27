@@ -192,7 +192,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="ms-wrap" id="cgAccWrap"><button type="button" class="ms-btn" id="cgAccBtn"><span id="cgAccLabel">Cuentas</span><span>&#9662;</span></button><div class="ms-panel cg-panel"><div class="ms-actions"><button type="button" id="cgAccAll">Todas</button><button type="button" id="cgAccNone">Limpiar</button></div><div class="cg-list" id="cgAccList"></div></div></div>
 <span id="cgChips"></span>
 <button type="button" class="btn btn-d" id="cgClearFilters">Limpiar filtros</button>
-<span class="cg-fhint">Clic en una gr&aacute;fica filtra todo el dashboard; el chip lo quita y su &#128065; abre el detalle.</span>
+<span class="cg-fhint">Clic en una barra, etiqueta o leyenda filtra todo el dashboard y abre sus principales movimientos; otro clic quita el filtro. A&ntilde;o: clic = solo ese a&ntilde;o (Shift+clic = varios).</span>
 </div>
 <div class="cg-empty" id="cgEmpty" style="display:none">Sin movimientos con estos filtros. Quita un filtro (chip) o pulsa &laquo;Limpiar filtros&raquo; para ver todo.</div>
 <div class="stale-banner" id="staleBanner" style="display:none"></div>
@@ -276,10 +276,40 @@ function cgPlotlyOffline(el){
   if(!node||node.querySelector('.cg-noplot'))return;
   node.innerHTML='<div class="cg-noplot" style="padding:28px 12px;text-align:center;color:#ffb74d;font-size:.85rem;line-height:1.6">Gr&aacute;ficas no disponibles sin conexi&oacute;n (los datos s&iacute; est&aacute;n cargados).<br>Con&eacute;ctate a internet y recarga para verlas.</div>';
 }
-function cgPlot(el,data,layout,config){
+/* v35: helper ÚNICO de clics. Causa raíz v34: cada render hacía
+   cgPurge+newPlot().then(el.on('plotly_click')) y varias rutas renderizan
+   la misma gráfica 2 veces seguidas (applyFilters + wrappers de pestaña);
+   las promesas pendientes agregaban 2 handlers y el clic hacía toggle
+   dos veces = no pasaba nada. Además plotly_click NO se dispara al tocar
+   etiquetas de leyenda ni de ejes, que es lo que Victor tocaba.
+   Ahora: token de generación (solo el último render enlaza), se quitan
+   listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
+   etiquetas de eje clicables. handlers={click,legend,tick}. */
+function cgPlot(el,data,layout,config,handlers){
+  var node=(typeof el==='string')?document.getElementById(el):el;
   if(!cgPlotlyOK()){cgPlotlyOffline(el);return{then:function(){return this;}};}
-  return Plotly.newPlot(el,data,layout,config);
+  var gen=node?(node._cgGen=(node._cgGen||0)+1):0;
+  var pr=Plotly.newPlot(el,data,layout,config);
+  if(handlers&&node&&pr&&pr.then){
+    pr.then(function(){
+      if(node._cgGen!==gen)return; /* render viejo: no enlazar */
+      if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
+      if(handlers.click&&node.on)node.on('plotly_click',handlers.click);
+      if(handlers.legend&&node.on){
+        node.on('plotly_legendclick',function(ev){handlers.legend(ev);return false;});
+        node.on('plotly_legenddoubleclick',function(){return false;});
+      }
+      if(handlers.tick&&node.querySelectorAll){
+        node.querySelectorAll('.xtick text,.ytick text').forEach(function(t){
+          t.style.cursor='pointer';
+          t.addEventListener('click',function(){handlers.tick((t.textContent||'').trim());});
+        });
+      }
+    });
+  }
+  return pr;
 }
+function cgPeriodoDeEtiqueta(lbl){var p=String(lbl).split('-');var mi=MN.indexOf(p[0])+1;if(mi<1||!p[1])return null;return{ano:2000+parseInt(p[1]),mes:mi};}
 function cgPurge(el){if(cgPlotlyOK()&&Plotly.purge){try{Plotly.purge(el);}catch(e){}}}
 const fmt=n=>'$'+Math.round(n).toLocaleString('es-MX');
 const HIDE=['Caja Chica','Caja Chica ','Fiesta','Light','Plazo','Vales de despensa'];
@@ -295,7 +325,7 @@ function switchTab(n,el){document.querySelectorAll('.tab').forEach(function(t){t
 function fl(d,f){return d.filter(function(x){if(f.years.length>0&&f.years.indexOf(x.Ano)<0)return false;if(f.month&&x.Mes!==f.month)return false;return true})}
 function lr(ys){var n=ys.length;if(n<2)return{slope:0,predict:function(){return ys[0]||0}};var sx=0,sy=0,sxy=0,sxx=0;for(var i=0;i<n;i++){sx+=i;sy+=ys[i];sxy+=i*ys[i];sxx+=i*i}var sl=(n*sxy-sx*sy)/(n*sxx-sx*sx);var ic=(sy-sl*sx)/n;return{slope:sl,predict:function(x){return sl*x+ic}}}
 function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.length>0&&f.years.indexOf(r.ano)<0)return false;if(f&&f.month&&r.mes!==f.month)return false;return true}).sort(function(a,b){return b.fecha>a.fecha?1:-1})}
-function openDrill(title,rows){var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent=rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');document.getElementById('drillModal').classList.add('show')}
+function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');document.getElementById('drillModal').classList.add('show')}
 function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
 document.getElementById('drillModal').addEventListener('click',function(e){if(e.target===document.getElementById('drillModal'))closeDrill()});
 
@@ -304,19 +334,19 @@ function rKPIs(m){var tI=0,tG=0;m.forEach(function(d){tI+=d.Ingresos;tG+=d.Gasto
 
 function rTrend(f){var all=ST.monthly.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var disp=(f.years.length<ST.years.length||f.month)?fl(ST.monthly,f).sort(function(a,b){return a.Periodo>b.Periodo?1:-1}):all;var xL=disp.map(function(d){return mL(d.Periodo)});var tr=[{x:xL,y:disp.map(function(d){return d.Ingresos}),name:'Ingresos',type:'scatter',mode:'lines+markers',line:{color:'#42a5f5',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(66,165,245,.10)'},{x:xL,y:disp.map(function(d){return d.Gastos}),name:'Gastos',type:'scatter',mode:'lines+markers',line:{color:'#ef5350',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(239,83,80,.10)'}];if(f.years.length===ST.years.length&&!f.month&&all.length>=6){var l6=all.slice(-6);var rG=lr(l6.map(function(d){return d.Gastos})),rI=lr(l6.map(function(d){return d.Ingresos}));var lP=all[all.length-1];var pP=[mL(lP.Periodo)],pG=[lP.Gastos],pI=[lP.Ingresos];for(var i=1;i<=6;i++){var nm=lP.Mes+i,ny=lP.Ano;while(nm>12){nm-=12;ny++}pP.push(MN[nm-1]+'-'+(ny+'').slice(2));pG.push(Math.max(0,rG.predict(5+i)));pI.push(Math.max(0,rI.predict(5+i)))}tr.push({x:pP,y:pI,name:'Proy.Ing',type:'scatter',mode:'lines',line:{color:'#42a5f5',width:2,dash:'dot'}},{x:pP,y:pG,name:'Proy.Gas',type:'scatter',mode:'lines',line:{color:'#ef5350',width:2,dash:'dot'}})}cgPlot('cTrend',tr,Object.assign({},LB,{height:340,legend:{x:0,y:1.15,orientation:'h'},xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true}}),{responsive:true,displayModeBar:false})}
 
-function rPie(c){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cPie');cgPurge(el);cgPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.45,marker:{colors:CL},textinfo:'percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>%{value:$,.0f}<br>%{percent}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:true,legend:{font:{size:9},x:1,y:.5}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(d){cgCross('cat',d.points[0].label)})})}
+function rPie(c){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cPie');cgPurge(el);cgPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.45,marker:{colors:CL},textinfo:'percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>%{value:$,.0f}<br>%{percent}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:true,legend:{font:{size:9},x:1,y:.5}}),{responsive:true,displayModeBar:false},{click:function(d){cgCrossDrill('cat',d.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cat',lb)}})}
 
-function rBar(c,f){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cBar');cgPurge(el);cgPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,10).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9},hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(d){var cat=d.points[0].y;cgCross('cat',cat)})})}
+function rBar(c,f){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cBar');cgPurge(el);cgPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,10).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9},hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false},{click:function(d){cgCrossDrill('cat',d.points[0].y)},tick:function(t){cgCrossDrill('cat',t)}})}
 
-function rPay(p,f){var a={};p.forEach(function(d){a[d.Cuentas]=(a[d.Cuentas]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,8);var el=document.getElementById('cPay');cgPurge(el);cgPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,8).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9}}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(d){cgCross('cuenta',d.points[0].y)})})}
+function rPay(p,f){var a={};p.forEach(function(d){a[d.Cuentas]=(a[d.Cuentas]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,8);var el=document.getElementById('cPay');cgPurge(el);cgPlot(el,[{y:s.map(function(d){return d[0]}).reverse(),x:s.map(function(d){return d[1]}).reverse(),type:'bar',orientation:'h',marker:{color:CL.slice(0,8).reverse()},text:s.map(function(d){return fmt(d[1])}).reverse(),textposition:'outside',textfont:{color:'#ccc',size:9}}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),{responsive:true,displayModeBar:false},{click:function(d){cgCrossDrill('cuenta',d.points[0].y)},tick:function(t){cgCrossDrill('cuenta',t)}})}
 
-function rDow(d,f){var tot=[0,0,0,0,0,0,0],cnt=[0,0,0,0,0,0,0];d.forEach(function(x){tot[x.Dia]+=x.Importe;cnt[x.Dia]++});var avg=tot.map(function(t,i){return cnt[i]>0?t/cnt[i]:0});var yrs=[];d.forEach(function(x){if(yrs.indexOf(x.Ano)<0)yrs.push(x.Ano)});yrs.sort();var tr=[];yrs.forEach(function(y,yi){var yT=[0,0,0,0,0,0,0];d.filter(function(x){return x.Ano===y}).forEach(function(x){yT[x.Dia]+=x.Importe});tr.push({x:DIAS,y:yT,type:'bar',name:''+y,marker:{color:CL[yi%CL.length],opacity:.7}})});tr.push({x:DIAS,y:avg,type:'scatter',mode:'lines+markers',name:'Prom',line:{color:'#FFEAA7',width:3},marker:{size:8,symbol:'diamond'}});var el=document.getElementById('cDow');cgPurge(el);cgPlot(el,tr,Object.assign({},LB,{height:340,barmode:'group',xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){var di=DIAS.indexOf(ev.points[0].x);if(di>=0)cgCross('dow',di)})})}
+function rDow(d,f){var tot=[0,0,0,0,0,0,0],cnt=[0,0,0,0,0,0,0];d.forEach(function(x){tot[x.Dia]+=x.Importe;cnt[x.Dia]++});var avg=tot.map(function(t,i){return cnt[i]>0?t/cnt[i]:0});var yrs=[];d.forEach(function(x){if(yrs.indexOf(x.Ano)<0)yrs.push(x.Ano)});yrs.sort();var tr=[];yrs.forEach(function(y,yi){var yT=[0,0,0,0,0,0,0];d.filter(function(x){return x.Ano===y}).forEach(function(x){yT[x.Dia]+=x.Importe});tr.push({x:DIAS,y:yT,type:'bar',name:''+y,marker:{color:CL[yi%CL.length],opacity:.7}})});tr.push({x:DIAS,y:avg,type:'scatter',mode:'lines+markers',name:'Prom',line:{color:'#FFEAA7',width:3},marker:{size:8,symbol:'diamond'}});var el=document.getElementById('cDow');cgPurge(el);cgPlot(el,tr,Object.assign({},LB,{height:340,barmode:'group',xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false},{click:function(ev){var di=DIAS.indexOf(ev.points[0].x);if(di>=0)cgCrossDrill('dow',di)},legend:function(ev){var y=parseInt(ev.data.name);if(y>1900)cgCrossDrill('ano',y)},tick:function(t){var di=DIAS.indexOf(t);if(di>=0)cgCrossDrill('dow',di)}})}
 
-function rInc(i,f){var a={};i.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]});var el=document.getElementById('cInc');cgPurge(el);cgPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.4,marker:{colors:['#42a5f5','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3','#54A0FF']},textinfo:'label+percent',textfont:{color:'#fff',size:9},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){cgCross('cat',ev.points[0].label)})})}
+function rInc(i,f){var a={};i.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]});var el=document.getElementById('cInc');cgPurge(el);cgPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.4,marker:{colors:['#42a5f5','#45B7D1','#96CEB4','#FFEAA7','#DDA0DD','#FF9FF3','#54A0FF']},textinfo:'label+percent',textfont:{color:'#fff',size:9},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cat',ev.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cat',lb)}})}
 
-function rGM(m,f){var s=m.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var g=s.map(function(d){return d.Gastos});var rg=lr(g);var tL=g.map(function(_,i){return rg.predict(i)});var avg=g.reduce(function(a,b){return a+b},0)/(g.length||1);var xL=s.map(function(d){return mL(d.Periodo)});var el=document.getElementById('cGastoMes');cgPurge(el);cgPlot(el,[{x:xL,y:g,type:'bar',marker:{color:g.map(function(v){return v>avg?'#ef5350':'#45B7D1'})},name:'Gasto',hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom: '+fmt(avg)},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){var parts=ev.points[0].x.split('-');var mi=MN.indexOf(parts[0])+1;var fy=2000+parseInt(parts[1]);cgCross('periodo',{ano:fy,mes:mi})})})}
+function rGM(m,f){var s=m.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var g=s.map(function(d){return d.Gastos});var rg=lr(g);var tL=g.map(function(_,i){return rg.predict(i)});var avg=g.reduce(function(a,b){return a+b},0)/(g.length||1);var xL=s.map(function(d){return mL(d.Periodo)});var el=document.getElementById('cGastoMes');cgPurge(el);cgPlot(el,[{x:xL,y:g,type:'bar',marker:{color:g.map(function(v){return v>avg?'#ef5350':'#45B7D1'})},name:'Gasto',hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom: '+fmt(avg)},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false},{click:function(ev){var pp=cgPeriodoDeEtiqueta(ev.points[0].x);if(pp)cgCrossDrill('periodo',pp)},legend:function(ev){if(ev.data.name==='Gasto')cgCrossDrill('tipo','gastos')},tick:function(t){var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}})}
 
-function rSav(m){var s=m.filter(function(d){return d.Ingresos>0}).sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var avg=s.reduce(function(x,d){return x+d.TasaAhorro},0)/(s.length||1);var rg=lr(s.map(function(d){return d.TasaAhorro}));var tL=s.map(function(_,i){return rg.predict(i)});var xL=s.map(function(d){return mL(d.Periodo)});cgPlot('cSav',[{x:xL,y:s.map(function(d){return d.TasaAhorro}),type:'bar',marker:{color:s.map(function(d){return d.TasaAhorro>=0?'#42a5f5':'#ef5350'})},name:'Tasa'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom:'+avg.toFixed(1)+'%'},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',ticksuffix:'%'},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){var el=document.getElementById('cSav');if(el&&el.on)el.on('plotly_click',function(ev){var parts=String(ev.points[0].x).split('-');var mi=MN.indexOf(parts[0])+1;if(mi>=1)cgCross('periodo',{ano:2000+parseInt(parts[1]),mes:mi})})})}
+function rSav(m){var s=m.filter(function(d){return d.Ingresos>0}).sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var avg=s.reduce(function(x,d){return x+d.TasaAhorro},0)/(s.length||1);var rg=lr(s.map(function(d){return d.TasaAhorro}));var tL=s.map(function(_,i){return rg.predict(i)});var xL=s.map(function(d){return mL(d.Periodo)});cgPurge(document.getElementById('cSav'));cgPlot('cSav',[{x:xL,y:s.map(function(d){return d.TasaAhorro}),type:'bar',marker:{color:s.map(function(d){return d.TasaAhorro>=0?'#42a5f5':'#ef5350'})},name:'Tasa'},{x:xL,y:s.map(function(){return avg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2},name:'Prom:'+avg.toFixed(1)+'%'},{x:xL,y:tL,type:'scatter',mode:'lines',line:{color:'#FF9FF3',width:2},name:'Tend.'}],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',ticksuffix:'%'},legend:{x:0,y:1.18,orientation:'h'}}),{responsive:true,displayModeBar:false},{click:function(ev){var pp=cgPeriodoDeEtiqueta(ev.points[0].x);if(pp)cgCrossDrill('periodo',pp)},tick:function(t){var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}})}
 
 function rTx(tx){var cc={'Comida':'#FF9FF3','Herramientas':'#F8B739','Casa':'#45B7D1','Transporte':'#96CEB4','Gim':'#42a5f5','Entretenimiento':'#DDA0DD','Familia':'#ef5350','Salario':'#42a5f5','Bono':'#96CEB4','Casa Villanorte':'#82CCDD','Inversiones':'#EAB543','Budget mensual':'#FC427B','Impuestos':'#BDC581'};var gas=tx.filter(function(d){return d.Tipo==='Gastos'}),ing=tx.filter(function(d){return d.Tipo==='Ingreso'}),trI=tx.filter(function(d){return d.Tipo==='Dinero ingresado'}),trO=tx.filter(function(d){return d.Tipo==='Dinero gastado'});document.getElementById('cntG').textContent=gas.length;document.getElementById('cntI').textContent=ing.length;document.getElementById('cntTI').textContent=trI.length;document.getElementById('cntTO').textContent=trO.length;function r6(d,col){var c=cc[d.Cat]||'#888';return '<tr><td>'+d.Fecha+'</td><td><span class="tag" style="background:'+c+'33;color:'+c+'">'+d.Cat+'</span></td><td>'+(d.Sub||'--')+'</td><td>'+(d.Desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(d.Amt)+'</td><td>'+d.Acct+'</td></tr>'}function r5(d,col){return '<tr><td>'+d.Fecha+'</td><td>'+d.Cat+'</td><td>'+(d.Desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(d.Amt)+'</td><td>'+d.Acct+'</td></tr>'}document.getElementById('tbG').innerHTML=gas.slice(0,200).map(function(d){return r6(d,'#ef5350')}).join('');document.getElementById('tbI').innerHTML=ing.slice(0,200).map(function(d){return r6(d,'#42a5f5')}).join('');document.getElementById('tbTI').innerHTML=trI.slice(0,200).map(function(d){return r5(d,'#45B7D1')}).join('');document.getElementById('tbTO').innerHTML=trO.slice(0,200).map(function(d){return r5(d,'#F8B739')}).join('');[['G',gas.length],['I',ing.length],['TI',trI.length],['TO',trO.length]].forEach(function(p){var el=document.getElementById('txNote'+p[0]);if(el)el.textContent='Mostrando '+Math.min(200,p[1])+' de '+p[1]+' movimientos'})}
 
@@ -364,7 +394,7 @@ var rawP=[];g.forEach(function(r){var k=r.ano+'-'+(r.mes<10?'0':'')+r.mes;if(raw
 var periods=rawP.map(mL);
 var z=topCats.map(function(cat){return rawP.map(function(p){var parts=p.split('-');var y=+parts[0],mo=+parts[1];return g.filter(function(r){return r.categoria===cat&&r.ano===y&&r.mes===mo}).reduce(function(s,r){return s+r.importe},0)})});
 var hmEl=document.getElementById('heatmap');cgPurge(hmEl);
-cgPlot(hmEl,[{z:z,x:periods,y:topCats,type:'heatmap',colorscale:[[0,'#181818'],[0.3,'#262626'],[0.6,'#F8B739'],[1,'#ef5350']],hovertemplate:'%{y}<br>%{x}: $%{z:,.0f}<extra></extra>'}],Object.assign({},LB,{height:280,yaxis:{automargin:true},xaxis:{tickangle:-45,tickfont:{size:8}}}),{responsive:true,displayModeBar:false}).then(function(){hmEl.on('plotly_click',function(ev){var cat=ev.points[0].y,pl=ev.points[0].x;var parts=pl.split('-');var mi=MN.indexOf(parts[0])+1,fy=2000+parseInt(parts[1]);cgCross('cat',cat)})});
+cgPlot(hmEl,[{z:z,x:periods,y:topCats,type:'heatmap',colorscale:[[0,'#181818'],[0.3,'#262626'],[0.6,'#F8B739'],[1,'#ef5350']],hovertemplate:'%{y}<br>%{x}: $%{z:,.0f}<extra></extra>'}],Object.assign({},LB,{height:280,yaxis:{automargin:true},xaxis:{tickangle:-45,tickfont:{size:8}}}),{responsive:true,displayModeBar:false},{click:function(ev){var pp=cgPeriodoDeEtiqueta(ev.points[0].x);cgCrossDrill('cat',ev.points[0].y,pp?{ano:pp.ano,mes:pp.mes}:null)},tick:function(t){if(topCats.indexOf(t)>=0)cgCrossDrill('cat',t);else{var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}}});
 
 // Seasonality with drill
 var byMo=Array(12).fill(0),cntMo=Array(12).fill(0);
@@ -372,7 +402,7 @@ m.forEach(function(d){byMo[d.Mes-1]+=d.Gastos;cntMo[d.Mes-1]++});
 var avgMo=byMo.map(function(t,i){return cntMo[i]>0?t/cntMo[i]:0});
 var totAvg=avgMo.reduce(function(a,b){return a+b},0)/12;
 var seEl=document.getElementById('seasonality');cgPurge(seEl);
-cgPlot(seEl,[{x:MN,y:avgMo,type:'bar',marker:{color:avgMo.map(function(v){return v>totAvg?'#ef5350':'#42a5f5'})},hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:MN,y:MN.map(function(){return totAvg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2}}],Object.assign({},LB,{height:260,xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'},showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){seEl.on('plotly_click',function(ev){var mi=MN.indexOf(ev.points[0].x)+1;cgCross('mes',mi)})});
+cgPlot(seEl,[{x:MN,y:avgMo,type:'bar',marker:{color:avgMo.map(function(v){return v>totAvg?'#ef5350':'#42a5f5'})},hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'},{x:MN,y:MN.map(function(){return totAvg}),type:'scatter',mode:'lines',line:{color:'#FFEAA7',dash:'dash',width:2}}],Object.assign({},LB,{height:260,xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'},showlegend:false}),{responsive:true,displayModeBar:false},{click:function(ev){var mi=MN.indexOf(ev.points[0].x)+1;if(mi>=1)cgCrossDrill('mes',mi)},tick:function(t){var mi=MN.indexOf(t)+1;if(mi>=1)cgCrossDrill('mes',mi)}});
 
 // 50/30/20 with proper drill-down functions
 var nR=g.filter(function(r){return NEEDS.indexOf(r.categoria)>=0});
@@ -400,7 +430,7 @@ document.getElementById('ruleAnalysis').innerHTML=
 var top5=Object.keys(catTotals).map(function(k){return[k,catTotals[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5).map(function(x){return x[0]});
 var ctTr=[];top5.forEach(function(cat,ci){var catM=rawP.map(function(p){var parts=p.split('-');var y=+parts[0],mo=+parts[1];return g.filter(function(r){return r.categoria===cat&&r.ano===y&&r.mes===mo}).reduce(function(s,r){return s+r.importe},0)});ctTr.push({x:periods,y:catM,type:'scatter',mode:'lines',name:cat,line:{color:CL[ci],width:2}})});
 var ctEl=document.getElementById('catTrends');cgPurge(ctEl);
-cgPlot(ctEl,ctTr,Object.assign({},LB,{height:260,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:8},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'},legend:{font:{size:8},x:0,y:1.2,orientation:'h'}}),{responsive:true,displayModeBar:false}).then(function(){ctEl.on('plotly_click',function(ev){var cat=ev.points[0].data.name;cgCross('cat',cat)})});
+cgPlot(ctEl,ctTr,Object.assign({},LB,{height:260,xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:8},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'},legend:{font:{size:8},x:0,y:1.2,orientation:'h'}}),{responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cat',ev.points[0].data.name)},legend:function(ev){cgCrossDrill('cat',ev.data.name)},tick:function(t){var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}});
 
 // Anomalies (compact)
 var anoms=findAnomalies(g);
@@ -437,7 +467,7 @@ var thisT=thisM.reduce(function(s,r){return s+r.importe},0);
 var lastT=lastM.reduce(function(s,r){return s+r.importe},0);
 var diff=lastT>0?((thisT-lastT)/lastT*100):0;
 var mvEl=document.getElementById('monthVsMonth');cgPurge(mvEl);
-cgPlot(mvEl,[{x:[MN[curM-1]+' '+(curY-1),MN[curM-1]+' '+curY],y:[lastT,thisT],type:'bar',marker:{color:['#45B7D1','#ef5350']},text:[fmt(lastT),fmt(thisT)],textposition:'outside',textfont:{color:'#ccc',size:11}}],Object.assign({},LB,{height:220,xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'}}),{responsive:true,displayModeBar:false});
+cgPlot(mvEl,[{x:[MN[curM-1]+' '+(curY-1),MN[curM-1]+' '+curY],y:[lastT,thisT],type:'bar',marker:{color:['#45B7D1','#ef5350']},text:[fmt(lastT),fmt(thisT)],textposition:'outside',textfont:{color:'#ccc',size:11}}],Object.assign({},LB,{height:220,xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'}}),{responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('periodo',{ano:ev.points[0].x.indexOf(''+curY)>=0?curY:curY-1,mes:curM})},tick:function(t){cgCrossDrill('periodo',{ano:t.indexOf(''+curY)>=0?curY:curY-1,mes:curM})}});
 
 // Gastos hormiga
 var antCats={};g.filter(function(r){return r.importe<=150}).forEach(function(r){if(!antCats[r.categoria])antCats[r.categoria]={total:0,count:0};antCats[r.categoria].total+=r.importe;antCats[r.categoria].count++});
@@ -478,7 +508,7 @@ function findAnomalies(g){var ca={},cc={};g.forEach(function(r){ca[r.categoria]=
 
 // === ACCOUNTS ===
 function renderAccounts(){var sm=cgSummaryFiltered();document.getElementById('kA').innerHTML=[{i:'&#128181;',l:'Disponible',v:fmt(sm.disponible||0),c:'g'},{i:'&#127974;',l:'Liquidez',v:fmt(sm.liquidez||0),c:'cy'},{i:'&#128179;',l:'Deuda TC',v:fmt(sm.deuda_tc||0),c:'r'},{i:'&#128200;',l:'Inversiones',v:fmt(sm.inversiones||0),c:'b'},{i:'&#127891;',l:'Educativa',v:fmt(sm.inv_educativa||0),c:'p'},{i:'&#127968;',l:'Inmuebles',v:fmt(sm.patrimonio_inmueble||0),c:'y'},{i:'&#128663;',l:'Vehiculo',v:fmt(sm.patrimonio_vehiculo||0),c:'o'},{i:'&#128176;',l:'Patrimonio',v:fmt(sm.patrimonio_neto||0),c:'g'}].map(function(x){return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div><div class="lb">'+x.l+'</div><div class="vl">'+x.v+'</div></div>'}).join('');var ti={'Liquidez':{ic:'&#128181;',nt:'Disponible'},'Tarjeta Cr\u00e9dito':{ic:'&#128179;',nt:'Negativo=deuda'},'Inversiones':{ic:'&#128200;',nt:'Financieras'},'Inversi\u00f3n Educativa':{ic:'&#127891;',nt:'No liquidable'},'Patrimonio Inmueble':{ic:'&#127968;',nt:'Casa+Terreno'},'Patrimonio Veh\u00edculo':{ic:'&#128663;',nt:'Hilux'},'Otro':{ic:'&#128193;',nt:''}};var order=['Liquidez','Tarjeta Cr\u00e9dito','Inversiones','Inversi\u00f3n Educativa','Patrimonio Inmueble','Patrimonio Veh\u00edculo','Otro'];var h='';order.forEach(function(tipo){var ctas=cgBalancesFiltered().filter(function(b){return b.tipo===tipo});if(!ctas.length)return;var tot=ctas.reduce(function(s,b){return s+b.saldo},0);var inf=ti[tipo]||{ic:'&#128193;',nt:''};h+='<div class="agrp"><h3>'+inf.ic+' '+tipo+'</h3><div class="note">'+inf.nt+'</div>';ctas.sort(function(a,b){return b.saldo-a.saldo}).forEach(function(c){h+='<div class="arow"><span class="aname">'+c.cuenta+'</span><span class="abal '+(c.saldo>0?'pos':'neg')+'">'+fmt(c.saldo)+'</span></div>'});h+='<div class="atot"><span class="tl">SUBTOTAL</span><span class="tv">'+fmt(tot)+'</span></div></div>'});document.getElementById('aG').innerHTML=h}
-function renderAccountCharts(){var liq=cgBalancesFiltered().filter(function(b){return b.tipo==='Liquidez'&&b.saldo>0});if(liq.length){var el=document.getElementById('cLiq');cgPurge(el);cgPlot(el,[{labels:liq.map(function(b){return b.cuenta}),values:liq.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:CL},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el.on('plotly_click',function(ev){cgCross('cuenta',ev.points[0].label)})})}var inv=cgBalancesFiltered().filter(function(b){return b.tipo==='Inversiones'&&b.saldo>0});if(inv.length){var el2=document.getElementById('cInv');cgPurge(el2);cgPlot(el2,[{labels:inv.map(function(b){return b.cuenta}),values:inv.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:['#F8B739','#54A0FF','#5F27CD']},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false}).then(function(){el2.on('plotly_click',function(ev){cgCross('cuenta',ev.points[0].label)})})}}
+function renderAccountCharts(){var liq=cgBalancesFiltered().filter(function(b){return b.tipo==='Liquidez'&&b.saldo>0});if(liq.length){var el=document.getElementById('cLiq');cgPurge(el);cgPlot(el,[{labels:liq.map(function(b){return b.cuenta}),values:liq.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:CL},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cuenta',ev.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cuenta',lb)}})}var inv=cgBalancesFiltered().filter(function(b){return b.tipo==='Inversiones'&&b.saldo>0});if(inv.length){var el2=document.getElementById('cInv');cgPurge(el2);cgPlot(el2,[{labels:inv.map(function(b){return b.cuenta}),values:inv.map(function(b){return b.saldo}),type:'pie',hole:.4,marker:{colors:['#F8B739','#54A0FF','#5F27CD']},textinfo:'label+percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>$%{value:,.0f}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:false}),{responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cuenta',ev.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cuenta',lb)}})}}
 
 // === PATRIMONY ===
 
@@ -978,42 +1008,7 @@ function renderIncomeYearChart(f){
       responsive:true,
       displayModeBar:false
     }
-  ).then(function(){
-
-    element.on('plotly_click',function(event){
-
-      var point = event.points[0];
-
-      if(!point.customdata){
-        return;
-      }
-
-      // La línea de tendencia no abre detalle.
-      if(point.customdata.trend){
-        return;
-      }
-
-      var selectedYear = point.customdata.year;
-      var selectedMonth = point.customdata.month;
-
-      var detailRows = (ST.rawIngresos || [])
-        .filter(function(r){
-          return r.ano === selectedYear &&
-                 r.mes === selectedMonth;
-        })
-        .sort(function(a,b){
-          return b.fecha > a.fecha ? 1 : -1;
-        });
-
-      openDrill(
-        'Ingresos ' +
-        MN[selectedMonth - 1] +
-        ' ' +
-        selectedYear,
-        detailRows
-      );
-    });
-  });
+  ,{click:function(event){var point=event.points[0];if(!point.customdata||point.customdata.trend)return;cgCrossDrill('periodo',{ano:point.customdata.year,mes:point.customdata.month});},legend:function(ev){var y=parseInt(ev.data.name);if(y>1900)cgCrossDrill('ano',y)},tick:function(t){var mi=MN.indexOf(t)+1;if(mi>=1)cgCrossDrill('mes',mi)}});
 }
 
 function renderIncomeTab(){
@@ -1064,14 +1059,7 @@ function renderIncomeTab(){
     height:340,
     xaxis:{gridcolor:'#2a2a2a',tickangle:-45,type:'category'},
     yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true}
-  }),{responsive:true,displayModeBar:false}).then(function(){
-    mesEl.on('plotly_click',function(ev){
-      var parts=ev.points[0].x.split('-');
-      var mi=MN.indexOf(parts[0])+1;
-      var fy=2000+parseInt(parts[1]);
-      cgCross('periodo',{ano:fy,mes:mi});
-    });
-  });
+  }),{responsive:true,displayModeBar:false},{click:function(ev){var pp=cgPeriodoDeEtiqueta(ev.points[0].x);if(pp)cgCrossDrill('periodo',pp)},tick:function(t){var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}});
 
   // Distribución por categoría
   var cats = aggregateIncome(rows,'categoria');
@@ -1116,17 +1104,7 @@ if(pieEl){
     responsive:true,
     displayModeBar:false
 
-  }).then(function(){
-
-    pieEl.on('plotly_click',function(ev){
-
-      var cat = ev.points[0].label;
-
-      cgCross('cat',cat);
-
-    });
-
-  });
+  },{click:function(ev){cgCrossDrill('cat',ev.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cat',lb)}});
 }
 
 
@@ -1143,12 +1121,7 @@ if(pieEl){
     textposition:'outside',textfont:{color:'#ccc',size:9},
     hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'
   }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),
-  {responsive:true,displayModeBar:false}).then(function(){
-    barEl.on('plotly_click',function(ev){
-      var cat=ev.points[0].y;
-      cgCross('cat',cat);
-    });
-  });
+  {responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cat',ev.points[0].y)},tick:function(t){cgCrossDrill('cat',t)}});
 
   // Cuentas receptoras
   var accounts = aggregateIncome(rows,'cuenta').slice(0,10);
@@ -1162,12 +1135,7 @@ if(pieEl){
     textposition:'outside',textfont:{color:'#ccc',size:9},
     hovertemplate:'%{y}: $%{x:,.0f}<extra></extra>'
   }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{automargin:true}}),
-  {responsive:true,displayModeBar:false}).then(function(){
-    accEl.on('plotly_click',function(ev){
-      var cuenta=ev.points[0].y;
-      cgCross('cuenta',cuenta);
-    });
-  });
+  {responsive:true,displayModeBar:false},{click:function(ev){cgCrossDrill('cuenta',ev.points[0].y)},tick:function(t){cgCrossDrill('cuenta',t)}});
 
   // Ingresos por día de la semana
   var byDow=[0,0,0,0,0,0,0];
@@ -1179,12 +1147,7 @@ if(pieEl){
     text:byDow.map(fmt),textposition:'outside',textfont:{color:'#ccc',size:9},
     hovertemplate:'%{x}: $%{y:,.0f}<extra></extra>'
   }],Object.assign({},LB,{height:340,xaxis:{gridcolor:'#2a2a2a'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$'}}),
-  {responsive:true,displayModeBar:false}).then(function(){
-    dowEl.on('plotly_click',function(ev){
-      var di=DIAS.indexOf(ev.points[0].x);
-      cgCross('dow',di);
-    });
-  });
+  {responsive:true,displayModeBar:false},{click:function(ev){var di=DIAS.indexOf(ev.points[0].x);if(di>=0)cgCrossDrill('dow',di)},tick:function(t){var di=DIAS.indexOf(t);if(di>=0)cgCrossDrill('dow',di)}});
 
   document.getElementById('cntIngresosTab').textContent=rows.length;
   document.getElementById('tbIngresosTab').innerHTML=rows.slice(0,300).map(function(r){
@@ -1266,6 +1229,14 @@ function initF(preserveState) {
       lb.htmlFor = id;
       lb.className = 'yr-lbl';
       lb.textContent = y;
+      lb.title = 'Clic: solo ' + y + ' (otro clic: todos). Shift+clic: varios años';
+      (function (yy) {
+        lb.addEventListener('click', function (e) {
+          if (e.shiftKey || e.metaKey || e.ctrlKey) return; /* multiselección clásica */
+          e.preventDefault();
+          cgCross('ano', yy);
+        });
+      })(y);
       c.appendChild(ch);
       c.appendChild(lb);
     });
@@ -1463,6 +1434,40 @@ function cgDrillXF(kind, value) {
   rows.sort(function (a, b) { return b.fecha > a.fecha ? 1 : -1; });
   openDrill(title, rows);
 }
+/* v35: clic en gráfica = filtrar (toggle) + detalle con principales
+   movimientos de lo clicado. Al quitar el filtro no abre el modal.
+   opts opcional: {ano,mes,tipo} acota el detalle (celda/barra anual). */
+function cgCrossDrill(kind, value, opts) {
+  opts = opts || {};
+  var f0 = getF();
+  var turningOff = false;
+  if (kind === 'cat') turningOff = CG_XF.cats.indexOf(value) >= 0 && !opts.ano;
+  else if (kind === 'cuenta') turningOff = CG_XF.cuentas.indexOf(value) >= 0;
+  else if (kind === 'dow') turningOff = CG_XF.dow === value;
+  else if (kind === 'tipo') turningOff = CG_XF.tipo === value;
+  else if (kind === 'ano') turningOff = f0.years.length === 1 && f0.years[0] === value && !opts.tipo;
+  else if (kind === 'mes') turningOff = f0.months.length === 1 && f0.months[0] === value;
+  else if (kind === 'periodo') turningOff = f0.years.length === 1 && f0.years[0] === value.ano && f0.months.length === 1 && f0.months[0] === value.mes;
+  if (turningOff) { cgCross(kind, value); return; }
+  var rows = filtRaw(ST.rawGastos || [], cgFNoPeriod(f0)).concat(filtRaw(ST.rawIngresos || [], cgFNoPeriod(f0)));
+  var title = '';
+  if (opts.tipo === 'gastos') rows = rows.filter(function (r) { return r.tipo === 'Gastos'; });
+  if (opts.tipo === 'ingresos') rows = rows.filter(function (r) { return r.tipo === 'Ingreso'; });
+  if (opts.ano) rows = rows.filter(function (r) { return r.ano === opts.ano; });
+  if (opts.mes) rows = rows.filter(function (r) { return r.mes === opts.mes; });
+  if (kind === 'cat') { rows = rows.filter(function (r) { return r.categoria === value; }); title = 'Categoría: ' + value; }
+  else if (kind === 'cuenta') { rows = rows.filter(function (r) { return r.cuenta === value; }); title = 'Cuenta: ' + value; }
+  else if (kind === 'dow') { rows = rows.filter(function (r) { return r.dow === value; }); title = CG_DIAS_L[value]; }
+  else if (kind === 'tipo') { rows = rows.filter(function (r) { return value === 'gastos' ? r.tipo === 'Gastos' : r.tipo === 'Ingreso'; }); title = value === 'gastos' ? 'Gastos' : 'Ingresos'; }
+  else if (kind === 'ano') { rows = rows.filter(function (r) { return r.ano === value; }); title = (opts.tipo === 'ingresos' ? 'Ingresos ' : opts.tipo === 'gastos' ? 'Gastos ' : '') + value; }
+  else if (kind === 'mes') { rows = rows.filter(function (r) { return r.mes === value; }); title = MN[value - 1]; }
+  else if (kind === 'periodo') { rows = rows.filter(function (r) { return r.ano === value.ano && r.mes === value.mes; }); title = MN[value.mes - 1] + ' ' + value.ano; }
+  if (opts.ano && kind === 'cat') title += ' · ' + opts.ano;
+  if (opts.ano && opts.mes && kind === 'cat') title += ' · ' + MN[opts.mes - 1];
+  if (opts.tipo) { CG_XF.tipo = opts.tipo; cgSyncFilterBarUI(); }
+  cgCross(kind, value);
+  openDrill(title, rows);
+}
 function cgSyncFilterBarUI() {
   document.querySelectorAll('#cgTipoSeg button').forEach(function (b) {
     b.classList.toggle('on', b.getAttribute('data-tipo') === CG_XF.tipo);
@@ -1634,14 +1639,7 @@ rTrend = function (f) {
     legend: { x: 0, y: 1.15, orientation: 'h' },
     xaxis: { gridcolor: '#2a2a2a', tickangle: -45, tickfont: { size: 9 }, type: 'category' },
     yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true }
-  }), { responsive: true, displayModeBar: false }).then(function () {
-    var el = document.getElementById('cTrend');
-    if (el && el.on) el.on('plotly_click', function (ev) {
-      var parts = String(ev.points[0].x).split('-');
-      var mi = MN.indexOf(parts[0]) + 1;
-      if (mi >= 1) cgCross('periodo', { ano: 2000 + parseInt(parts[1]), mes: mi });
-    });
-  });
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var pp = cgPeriodoDeEtiqueta(ev.points[0].x); if (pp) cgCrossDrill('periodo', pp); }, legend: function (ev) { if (ev.data.name === 'Ingresos') cgCrossDrill('tipo', 'ingresos'); else if (ev.data.name === 'Gastos') cgCrossDrill('tipo', 'gastos'); }, tick: function (t) { var pp = cgPeriodoDeEtiqueta(t); if (pp) cgCrossDrill('periodo', pp); } });
 };
 
 function getSinceDate() {
@@ -1756,8 +1754,7 @@ function renderPatrimonyCharts() {
     marker: { colors: cols }, textinfo: 'label+percent',
     textfont: { color: '#fff', size: 10 },
     hovertemplate: '%{label}<br>$%{value:,.0f}<br>%{percent}<extra></extra>'
-  }], Object.assign({}, LB, { height: 380, showlegend: false }), { responsive: true, displayModeBar: false }).then(function () {
-    el.on('plotly_click', function (ev) {
+  }], Object.assign({}, LB, { height: 380, showlegend: true, legend: { font: { size: 9 } } }), { responsive: true, displayModeBar: false }, { click: function (ev) {
       var lb = ev.points[0].label;
       var rows = [];
       if (lb === 'Casa' && cas) rows = ST.rawAll.filter(function (r) { return r.cuenta === cas.cuenta; });
@@ -1778,9 +1775,8 @@ function renderPatrimonyCharts() {
         var la = ST.balances.filter(function (b) { return b.tipo === 'Liquidez' || b.tipo === 'Tarjeta Crédito'; }).map(function (b) { return b.cuenta; });
         rows = ST.rawAll.filter(function (r) { return la.indexOf(r.cuenta) >= 0; });
       }
-      openDrill('Patrimonio: ' + lb, rows.sort(function (a, b) { return b.fecha > a.fecha ? 1 : -1; }));
-    });
-  });
+      openDrill('Patrimonio: ' + lb, rows);
+    }, legend: function (ev) { var lb = ev.data.labels && ev.data.labels[ev.curveNumber]; if (!lb) return; var cta = (lb === 'Casa' && cas) ? cas.cuenta : ((lb === 'Terreno' && ter) ? ter.cuenta : null); if (cta) cgCrossDrill('cuenta', cta); else openDrill('Patrimonio: ' + lb, (ST.rawAll || []).filter(function (r) { return r.cuenta === lb; })); } });
 
   var act = cgBalancesFiltered().filter(function (b) { return b.saldo > 0; }).sort(function (a, b) { return b.saldo - a.saldo; });
   var pas = cgBalancesFiltered().filter(function (b) { return b.saldo < 0; }).sort(function (a, b) { return a.saldo - b.saldo; });
@@ -1805,7 +1801,7 @@ function renderPatrimonyCharts() {
       { x: tP, y: 'Pasivos', text: fmt(tP), showarrow: false, font: { color: '#ef5350', size: 10 }, xanchor: 'left', xshift: 8 }
     ],
     margin: Object.assign({}, LB.margin, { b: 115 })
-  }), { responsive: true, displayModeBar: false });
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var nm = String(ev.points[0].data.name || '').split(': ')[0]; if (nm && nm !== 'Neto') cgCrossDrill('cuenta', nm); }, legend: function (ev) { var nm = String(ev.data.name || '').split(': ')[0]; if (nm && nm !== 'Neto') cgCrossDrill('cuenta', nm); } });
 }
 
 function buildStateFromAppPayload(payload, sinceISO) {
@@ -2264,7 +2260,7 @@ function renderBudgetTracker() {
       : (d.src === 'none'
         ? '<span style="font-size:.58rem;padding:1px 5px;border-radius:4px;background:rgba(239,83,80,.18);color:#ef5350;margin-left:4px">Sin pres.</span>'
         : '<span style="font-size:.58rem;padding:1px 5px;border-radius:4px;background:#2a2a2a;color:#aaa;margin-left:4px">Hist.</span>');
-    return '<div class="budget-row" title="Clic: filtrar todo el dashboard por esta categoría" onclick="cgCross(\'cat\',\'' + d.cat.replace(/'/g, "\\'") + '\')">' +
+    return '<div class="budget-row" title="Clic: filtrar y ver principales movimientos" data-cat="' + cgEsc(d.cat) + '" onclick="cgCrossDrill(\'cat\',this.dataset.cat)">' +
       '<div class="budget-cat" title="' + d.cat + (d.histAvg > 0 ? ' · Prom. histórico: ' + fmt(d.histAvg) : '') + '">' + d.cat + badge + '</div>' +
       '<div class="budget-bar-wrap">' +
         '<div class="budget-bar" style="width:' + barW + '%;background:' + col + ';display:flex;align-items:center;justify-content:flex-end;padding-right:5px;font-size:.62rem;color:#121212;font-weight:700">' + (barW > 18 ? fmt(d.actual) : '') + '</div>' +
@@ -2333,7 +2329,13 @@ function ensureAnualTab() {
       '<div class="cc full"><h3>Evoluci&oacute;n del Patrimonio al Cierre de Cada A&ntilde;o <small>reconstruido desde tus saldos actuales</small></h3><div id="cAnualPat"></div></div>' +
       '<div class="cc"><h3>Gastos Mensuales Comparados por A&ntilde;o <small>click para detalle</small></h3><div id="cAnualGasMes"></div></div>' +
       '<div class="cc"><h3>Top Categor&iacute;as de Gasto por A&ntilde;o <small>click para detalle</small></h3><div id="cAnualCat"></div></div>' +
+      '<div class="cc"><h3>Ingresos Mensuales Comparados por A&ntilde;o <small>click para detalle</small></h3><div id="cAnualIngMes"></div></div>' +
+      '<div class="cc"><h3>Top Categor&iacute;as de Ingreso por A&ntilde;o <small>click para detalle</small></h3><div id="cAnualIngCat"></div></div>' +
     '</div>' +
+    '<h3 style="color:#fff;padding:8px 0 6px;font-size:.9rem">Detalle de Ingresos por Categor&iacute;a y A&ntilde;o</h3>' +
+    '<div class="tw" style="max-height:340px"><table><thead id="thAnualIngCat"></thead><tbody id="tbAnualIngCat"></tbody></table></div>' +
+    '<h3 style="color:#fff;padding:12px 0 6px;font-size:.9rem">Ingresos Mes a Mes por A&ntilde;o</h3>' +
+    '<div class="tw" style="max-height:340px"><table><thead id="thAnualIngMes"></thead><tbody id="tbAnualIngMes"></tbody></table></div>' +
     '<h3 style="color:#fff;padding:8px 0 6px;font-size:.9rem">Resumen Comparativo A&ntilde;o contra A&ntilde;o</h3>' +
     '<div class="tw" style="max-height:420px">' +
       '<table>' +
@@ -2483,17 +2485,7 @@ function renderAnualTab() {
     yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true },
     yaxis2: { overlaying: 'y', side: 'right', ticksuffix: '%', showgrid: false, rangemode: 'tozero', font: { color: '#ffb74d' } },
     margin: { l: 65, r: 50, t: 35, b: 45 }
-  }), { responsive: true, displayModeBar: false }).then(function () {
-    barEl.on('plotly_click', function (ev) {
-      var pt = ev.points[0];
-      var y = pt.customdata;
-      if (!y) return;
-      if (pt.data.name.indexOf('Ingresos') >= 0) CG_XF.tipo = 'ingresos';
-      else if (pt.data.name.indexOf('Gastos') >= 0) CG_XF.tipo = 'gastos';
-      cgSyncFilterBarUI();
-      cgCross('ano', y);
-    });
-  });
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var pt = ev.points[0]; if (!pt.customdata) return; var tp = pt.data.name.indexOf('Ingresos') >= 0 ? 'ingresos' : (pt.data.name.indexOf('Gastos') >= 0 ? 'gastos' : null); cgCrossDrill('ano', pt.customdata, tp ? { tipo: tp } : null); }, legend: function (ev) { if (ev.data.name.indexOf('Ingresos') >= 0) cgCrossDrill('tipo', 'ingresos'); else if (ev.data.name.indexOf('Gastos') >= 0) cgCrossDrill('tipo', 'gastos'); }, tick: function (t) { var y = parseInt(t); if (y > 1900) cgCrossDrill('ano', y); } });
 
   // 2) Patrimony evolution by year-end (stacked composition + Net Worth line)
   var patEl = document.getElementById('cAnualPat');
@@ -2512,7 +2504,7 @@ function renderAnualTab() {
     xaxis: { gridcolor: '#2a2a2a', type: 'category' },
     yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true },
     margin: { l: 70, r: 25, t: 40, b: 45 }
-  }), { responsive: true, displayModeBar: false });
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var y = parseInt(ev.points[0].x); if (y > 1900) cgCrossDrill('ano', y); }, tick: function (t) { var y = parseInt(t); if (y > 1900) cgCrossDrill('ano', y); } });
 
   // 3) Monthly expenses comparison by year (Ene..Dic lines)
   var gasMesEl = document.getElementById('cAnualGasMes');
@@ -2543,13 +2535,7 @@ function renderAnualTab() {
     legend: { x: 0, y: 1.16, orientation: 'h' },
     xaxis: { gridcolor: '#2a2a2a', type: 'category', categoryorder: 'array', categoryarray: MN },
     yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true }
-  }), { responsive: true, displayModeBar: false }).then(function () {
-    gasMesEl.on('plotly_click', function (ev) {
-      var cd = ev.points[0].customdata;
-      if (!cd) return;
-      cgCross('periodo', { ano: cd.year, mes: cd.month });
-    });
-  });
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var cd = ev.points[0].customdata; if (cd) cgCrossDrill('periodo', { ano: cd.year, mes: cd.month }, { tipo: 'gastos' }); }, legend: function (ev) { var y = parseInt(ev.data.name); if (y > 1900) cgCrossDrill('ano', y); }, tick: function (t) { var mi = MN.indexOf(t) + 1; if (mi >= 1) cgCrossDrill('mes', mi); } });
 
   // 4) Top 8 expense categories compared across years
   var catTotals = {};
@@ -2574,13 +2560,81 @@ function renderAnualTab() {
     legend: { x: 0, y: 1.16, orientation: 'h' },
     xaxis: { gridcolor: '#2a2a2a', tickangle: -25, tickfont: { size: 9 } },
     yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true }
-  }), { responsive: true, displayModeBar: false }).then(function () {
-    catEl.on('plotly_click', function (ev) {
-      var cd = ev.points[0].customdata;
-      if (!cd) return;
-      cgCross('cat', cd.cat);
+  }), { responsive: true, displayModeBar: false }, { click: function (ev) { var cd = ev.points[0].customdata; if (cd) cgCrossDrill('cat', cd.cat, { ano: cd.year, tipo: 'gastos' }); }, legend: function (ev) { var y = parseInt(ev.data.name); if (y > 1900) cgCrossDrill('ano', y); }, tick: function (t) { if (topCats.indexOf(t) >= 0) cgCrossDrill('cat', t); } });
+
+  // 4b) v35 Detalle de INGRESOS: mensual por año + top categorías + tablas
+  var ingMesEl = document.getElementById('cAnualIngMes');
+  if (ingMesEl) {
+    cgPurge(ingMesEl);
+    var ingLines = yrs.map(function (y, yi) {
+      var arr = Array(12).fill(0);
+      filtRaw(ST.rawIngresos || [], cgFNoPeriod(f)).forEach(function (r) { if (r.ano === y) arr[r.mes - 1] += r.importe; });
+      var disp = arr.map(function (v, idx) {
+        if (y === nowY && (idx + 1) > nowM) return null;
+        if (v === 0 && !byY[y].monthsSet[idx + 1]) return null;
+        return v;
+      });
+      var col = y === nowY ? '#42a5f5' : CL[(yi + 2) % CL.length];
+      return { x: MN, y: disp, customdata: MN.map(function (_, idx) { return { year: y, month: idx + 1 }; }),
+        type: 'scatter', mode: 'lines+markers', name: String(y),
+        line: { color: col, width: y === nowY ? 3.5 : 2 }, marker: { size: y === nowY ? 8 : 5 }, connectgaps: false,
+        hovertemplate: '<b>' + y + ' · %{x}</b><br>Ingreso: $%{y:,.0f}<extra></extra>' };
     });
-  });
+    cgPlot(ingMesEl, ingLines, Object.assign({}, LB, {
+      height: 340, hovermode: 'x unified', legend: { x: 0, y: 1.16, orientation: 'h' },
+      xaxis: { gridcolor: '#2a2a2a', type: 'category', categoryorder: 'array', categoryarray: MN },
+      yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true }
+    }), { responsive: true, displayModeBar: false }, { click: function (ev) { var cd = ev.points[0].customdata; if (cd) cgCrossDrill('periodo', { ano: cd.year, mes: cd.month }, { tipo: 'ingresos' }); }, legend: function (ev) { var y = parseInt(ev.data.name); if (y > 1900) cgCrossDrill('ano', y); }, tick: function (t) { var mi = MN.indexOf(t) + 1; if (mi >= 1) cgCrossDrill('mes', mi); } });
+  }
+  var ingCatTotals = {};
+  ingRows.forEach(function (r) { ingCatTotals[r.categoria] = (ingCatTotals[r.categoria] || 0) + r.importe; });
+  var topIngCats = Object.keys(ingCatTotals).map(function (k) { return [k, ingCatTotals[k]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 8).map(function (x) { return x[0]; });
+  var ingCatEl = document.getElementById('cAnualIngCat');
+  if (ingCatEl) {
+    cgPurge(ingCatEl);
+    var ingCatTraces = yrs.map(function (y, yi) {
+      var col = y === nowY ? '#42a5f5' : CL[(yi + 2) % CL.length];
+      var vals = topIngCats.map(function (cat) {
+        var sum = ingRows.filter(function (r) { return r.ano === y && r.categoria === cat; }).reduce(function (s2, r) { return s2 + r.importe; }, 0);
+        return isAvg ? (sum / byY[y].nMonths) : sum;
+      });
+      return { x: topIngCats, y: vals, customdata: topIngCats.map(function (cat) { return { year: y, cat: cat }; }),
+        type: 'bar', name: String(y), marker: { color: col },
+        hovertemplate: '<b>' + y + ' · %{x}</b><br>$%{y:,.0f}<extra></extra>' };
+    });
+    cgPlot(ingCatEl, ingCatTraces, Object.assign({}, LB, {
+      height: 340, barmode: 'group', legend: { x: 0, y: 1.16, orientation: 'h' },
+      xaxis: { gridcolor: '#2a2a2a', tickangle: -25, tickfont: { size: 9 } },
+      yaxis: { gridcolor: '#2a2a2a', tickprefix: '$', separatethousands: true }
+    }), { responsive: true, displayModeBar: false }, { click: function (ev) { var cd = ev.points[0].customdata; if (cd) cgCrossDrill('cat', cd.cat, { ano: cd.year, tipo: 'ingresos' }); }, legend: function (ev) { var y = parseInt(ev.data.name); if (y > 1900) cgCrossDrill('ano', y); }, tick: function (t) { if (topIngCats.indexOf(t) >= 0) cgCrossDrill('cat', t); } });
+  }
+  var thIC = document.getElementById('thAnualIngCat'), tbIC = document.getElementById('tbAnualIngCat');
+  if (thIC && tbIC) {
+    thIC.innerHTML = '<tr><th>Categoría de ingreso</th>' + yrs.map(function (y) { return '<th>' + y + '</th>'; }).join('') + '<th>Δ último año</th><th>% del total</th></tr>';
+    var totIngAll = ingRows.reduce(function (s2, r) { return s2 + r.importe; }, 0);
+    tbIC.innerHTML = topIngCats.map(function (cat) {
+      var vals = yrs.map(function (y) { return ingRows.filter(function (r) { return r.ano === y && r.categoria === cat; }).reduce(function (s2, r) { return s2 + r.importe; }, 0); });
+      var d = vals.length > 1 ? vals[vals.length - 1] - vals[vals.length - 2] : 0;
+      var pct = vals.length > 1 && vals[vals.length - 2] > 0 ? (d / vals[vals.length - 2] * 100) : 0;
+      var col = d >= 0 ? '#66bb6a' : '#ef5350';
+      return '<tr style="cursor:pointer" title="Clic: filtrar y ver principales movimientos" data-cat="' + cgEsc(cat) + '" onclick="cgCrossDrill(\'cat\',this.dataset.cat,{tipo:\'ingresos\'})"><td><b>' + cgEsc(cat) + '</b></td>' +
+        vals.map(function (v) { return '<td style="color:#42a5f5">' + fmt(v) + '</td>'; }).join('') +
+        '<td style="color:' + col + ';font-weight:700">' + (vals.length > 1 ? (d >= 0 ? '+' : '') + fmt(d) + ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%)' : '—') + '</td>' +
+        '<td>' + (totIngAll > 0 ? (ingCatTotals[cat] / totIngAll * 100).toFixed(1) : '0.0') + '%</td></tr>';
+    }).join('') || '<tr><td>Sin ingresos con estos filtros</td></tr>';
+  }
+  var thIM = document.getElementById('thAnualIngMes'), tbIM = document.getElementById('tbAnualIngMes');
+  if (thIM && tbIM) {
+    thIM.innerHTML = '<tr><th>Mes</th>' + yrs.map(function (y) { return '<th>' + y + '</th>'; }).join('') + '<th>Δ último año</th></tr>';
+    tbIM.innerHTML = MN.map(function (mn, idx) {
+      var vals = yrs.map(function (y) { return ingRows.filter(function (r) { return r.ano === y && r.mes === idx + 1; }).reduce(function (s2, r) { return s2 + r.importe; }, 0); });
+      var d = vals.length > 1 ? vals[vals.length - 1] - vals[vals.length - 2] : 0;
+      var col = d >= 0 ? '#66bb6a' : '#ef5350';
+      return '<tr style="cursor:pointer" title="Clic: filtrar por este mes" onclick="cgCrossDrill(\'mes\',' + (idx + 1) + ')"><td><b>' + mn + '</b></td>' +
+        vals.map(function (v) { return '<td style="color:#42a5f5">' + (v ? fmt(v) : '—') + '</td>'; }).join('') +
+        '<td style="color:' + col + ';font-weight:700">' + (vals.length > 1 ? (d >= 0 ? '+' : '') + fmt(d) : '—') + '</td></tr>';
+    }).join('');
+  }
 
   // 5) Year-over-Year summary table
   var tbody = document.getElementById('tbAnual');
@@ -2631,12 +2685,9 @@ switchTab = function (n, el) {
   if (n === 'anual') renderAnualTab();
 };
 
-var _applyFiltersBeforeAnual = applyFilters;
-applyFilters = function () {
-  _applyFiltersBeforeAnual();
-  var aTab = document.getElementById('tab-anual');
-  if (aTab && aTab.classList.contains('active')) renderAnualTab();
-};
+/* v35: sin wrapper de applyFilters: la función base ya renderiza la
+   pestaña activa (incl. anual); el wrapper anterior la dibujaba 2 veces
+   y duplicaba handlers de clic. */
 
 var _rerenderActiveBeforeAnual = rerenderActiveTab;
 rerenderActiveTab = function () {
