@@ -175,7 +175,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v42</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v43</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -201,7 +201,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="ms-wrap" id="cgAccWrap"><button type="button" class="ms-btn" id="cgAccBtn"><span id="cgAccLabel">Cuentas</span><span>&#9662;</span></button><div class="ms-panel cg-panel"><div class="ms-actions"><button type="button" id="cgAccAll">Todas</button><button type="button" id="cgAccNone">Limpiar</button></div><div class="cg-list" id="cgAccList"></div></div></div>
 <span id="cgChips"></span>
 <button type="button" class="btn btn-d" id="cgClearFilters">Limpiar filtros</button>
-<span class="cg-fhint">Un clic en una gr&aacute;fica la resalta y abre sus principales movimientos, sin filtrar el dashboard. A&ntilde;os: elige Todos o un a&ntilde;o. Los dem&aacute;s filtros globales est&aacute;n arriba.</span>
+<span class="cg-fhint">Un clic en una gr&aacute;fica la resalta y abre sus principales movimientos, sin filtrar el dashboard. A&ntilde;os: toca uno o varios a&ntilde;os, o Todos. Los dem&aacute;s filtros globales est&aacute;n arriba.</span>
 </div>
 <div class="cg-empty" id="cgEmpty" style="display:none">Sin movimientos con estos filtros. Quita un filtro (chip) o pulsa &laquo;Limpiar filtros&raquo; para ver todo.</div>
 <div class="stale-banner" id="staleBanner" style="display:none"></div>
@@ -268,27 +268,42 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v42</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v43</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
 var CG_XF = { tipo: 'ambos', cats: [], cuentas: [], dow: null };
-/* v42: años como radio simple. null = Todos; un número = solo ese año.
-   Sin checkboxes, sin toggle oculto, sin Shift. */
-var CG_YEAR = null;
-function cgSelectedYears(){ return CG_YEAR==null ? (ST.years||[]).slice() : [CG_YEAR]; }
+/* v43: años multi-selección simple. CG_YEARS=null => Todos; si no, arreglo
+   de años elegidos (ej. [2024,2025]). Clic en un año desde Todos lo deja
+   solo; clic en otro lo suma; clic en uno activo lo quita; nunca cero
+   años (quitar el último vuelve a Todos); Todos activa todos. */
+var CG_YEARS = null;
+function cgSelectedYears(){ return CG_YEARS==null ? (ST.years||[]).slice() : CG_YEARS.slice(); }
 function cgSyncYearBtns(){
   document.querySelectorAll('.yr-btn').forEach(function(b){
     var v=b.getAttribute('data-year');
-    var on=(v==='all'&&CG_YEAR==null)||(+v===CG_YEAR);
+    var on=(v==='all') ? CG_YEARS==null : (CG_YEARS==null || CG_YEARS.indexOf(+v)>=0);
     if(b.classList.contains('on')!==on)b.classList.toggle('on',on);
     b.setAttribute('aria-pressed',on?'true':'false');
   });
 }
-function cgSetYear(y,quiet){
-  CG_YEAR=(y==null||y==='all')?null:+y;
+function cgSetYears(arr,quiet){
+  var all=(ST.years||[]);
+  if(!arr||!arr.length||(all.length&&arr.length>=all.length)) CG_YEARS=null;
+  else CG_YEARS=arr.slice().sort(function(a,b){return a-b;});
   cgSyncYearBtns();
-  if(!quiet){ cgToast(CG_YEAR==null?'Años: Todos':('Año: '+CG_YEAR)); applyFilters(); }
+  if(!quiet){ cgToast(CG_YEARS==null?'Años: Todos':('Años: '+CG_YEARS.join(', '))); applyFilters(); }
+}
+function cgToggleYear(y){
+  if(y==null||y==='all'){ cgSetYears(null); return; }
+  y=+y;
+  if(CG_YEARS==null){ cgSetYears([y]); return; }
+  var arr=CG_YEARS.slice(), i=arr.indexOf(y);
+  if(i>=0) arr.splice(i,1); else arr.push(y);
+  cgSetYears(arr);
+}
+function cgSetYear(y,quiet){ /* compat: deja solo ese año (o Todos) */
+  cgSetYears((y==null||y==='all')?null:[+y],quiet);
 }
 const MN=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const CL=['#e64a19','#42a5f5','#66bb6a','#ffb74d','#ef5350','#ab47bc','#26c6da','#ffd54f','#8d6e63','#78909c','#ec407a','#9ccc65','#29b6f6','#ffa726','#bdbdbd'];
@@ -311,7 +326,7 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
-var CG_DASH_VERSION='v42';
+var CG_DASH_VERSION='v43';
 try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
 var _cgToastTimer=null;
 function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
@@ -431,38 +446,138 @@ function cgPlot(el,data,layout,config,handlers){
   config=Object.assign({},config,{doubleClick:false,scrollZoom:false});
   var pr=Plotly.newPlot(el,data,layout,config);
   var _isGauge=data&&data[0]&&data[0].type==='indicator';
-  if(node&&pr&&pr.then){
-    pr.then(function(){
-      if(node._cgGen!==gen)return; /* render viejo: no enlazar */
-      if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
-      if(node.on)node.on('plotly_click',function(ev){if(_isGauge){if(handlers&&handlers.click)handlers.click(ev);return;}var pt=ev.points&&ev.points[0];var _sel=cgHlApply(node,cgHlFromPoint(node,pt));if(_sel&&handlers&&handlers.click){try{handlers.click(ev);}catch(e){}}});
-      if(node.on){
-        node.on('plotly_legendclick',function(ev){
-          /* v36: en pie Plotly manda ev.label y ev.data sin labels/name;
-             normalizar para que TODOS los handlers de leyenda funcionen. */
-          try{
-            var tr=(node.data&&node.data[ev.curveNumber])||null;
-            if(!ev.label&&tr&&tr.labels)ev.label=tr.labels[ev.expandedIndex!=null?ev.expandedIndex:ev.curveNumber];
-            if(ev.data&&!ev.data.labels&&tr&&tr.labels)ev.data.labels=tr.labels;
-            if(ev.data&&!ev.data.name&&(ev.label||(tr&&tr.name)))ev.data.name=ev.label||tr.name;
-          }catch(e){}
-          var _tr=node.data&&node.data[ev.curveNumber];
-          var _sel;
-          if(_tr&&_tr.type==='pie'){var _li=_tr.labels?(_tr.labels.indexOf(ev.label)):ev.curveNumber;_sel=cgHlApply(node,{curve:0,point:_li>=0?_li:ev.curveNumber});}
-          else _sel=cgHlApply(node,{curve:ev.curveNumber,point:null});
-          if(_sel&&handlers&&handlers.legend){try{handlers.legend(ev);}catch(e){}}
-          return false;});
-        node.on('plotly_legenddoubleclick',function(){return false;});
-      }
-      if(node.querySelectorAll){
-        node.querySelectorAll('.xtick text,.ytick text').forEach(function(t){
-          t.style.cursor='pointer';
-          t.addEventListener('click',function(){var _tx=(t.textContent||'').trim();var _sel=cgHlApply(node,cgHlFromTick(node,_tx));if(_sel&&handlers&&handlers.tick){try{handlers.tick(_tx);}catch(e){}}});
-        });
-      }
-    });
+  if(node){
+    node._cgHandlers=handlers||null;
+    node._cgIsGauge=_isGauge;
+    /* v43: enlazar YA, de forma síncrona. Plotly crea el emisor de eventos
+       en newPlot antes de terminar de dibujar; esperar a la promesa dejaba
+       una ventana (con ~30 gráficas re-renderizando, de segundos) en la
+       que los clics se perdían y parecía que hacían falta varios. */
+    cgBindPlot(node,gen);
+    if(pr&&pr.then)pr.then(function(){ if(node._cgGen===gen)cgBindPlot(node,gen); });
+    cgInstallPlotFallback(node);
   }
   return pr;
+}
+
+/* v43: enlace de eventos de una gráfica (idempotente por generación). */
+function cgBindPlot(node,gen){
+  if(!node||node._cgBoundGen===gen||!node.on)return;
+  node._cgBoundGen=gen;
+  var handlers=node._cgHandlers, _isGauge=node._cgIsGauge;
+  if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
+  node.on('plotly_click',function(ev){
+    node._cgLastPlotClick=Date.now();
+    if(_isGauge){if(handlers&&handlers.click)handlers.click(ev);return;}
+    var pt=ev.points&&ev.points[0];
+    var _sel=cgHlApply(node,cgHlFromPoint(node,pt));
+    if(handlers&&handlers.click){try{handlers.click(ev);}catch(e){}}
+    if(!document.getElementById('drillModal').classList.contains('show'))cgGenericDrill(node,pt);
+  });
+  node.on('plotly_legendclick',function(ev){
+    node._cgLastPlotClick=Date.now();
+    try{
+      var tr=(node.data&&node.data[ev.curveNumber])||null;
+      if(!ev.label&&tr&&tr.labels)ev.label=tr.labels[ev.expandedIndex!=null?ev.expandedIndex:ev.curveNumber];
+      if(ev.data&&!ev.data.labels&&tr&&tr.labels)ev.data.labels=tr.labels;
+      if(ev.data&&!ev.data.name&&(ev.label||(tr&&tr.name)))ev.data.name=ev.label||tr.name;
+    }catch(e){}
+    var _tr=node.data&&node.data[ev.curveNumber];
+    if(_tr&&_tr.type==='pie'){var _li=_tr.labels?(_tr.labels.indexOf(ev.label)):ev.curveNumber;cgHlApply(node,{curve:0,point:_li>=0?_li:ev.curveNumber});}
+    else cgHlApply(node,{curve:ev.curveNumber,point:null});
+    if(handlers&&handlers.legend){try{handlers.legend(ev);}catch(e){}}
+    if(!document.getElementById('drillModal').classList.contains('show')){
+      var _lb=ev.label||(ev.data&&ev.data.name);
+      if(_lb)cgGenericDrill(node,{curveNumber:ev.curveNumber,label:_lb});
+    }
+    return false;});
+  node.on('plotly_legenddoubleclick',function(){return false;});
+  if(node.querySelectorAll){
+    node.querySelectorAll('.xtick text,.ytick text').forEach(function(t){
+      if(t._cgTickBound)return; t._cgTickBound=true;
+      t.style.cursor='pointer';
+      t.addEventListener('click',function(){node._cgLastPlotClick=Date.now();var _tx=(t.textContent||'').trim();var _sel=cgHlApply(node,cgHlFromTick(node,_tx));if(_sel&&handlers&&handlers.tick){try{handlers.tick(_tx);}catch(e){}}});
+    });
+  }
+}
+/* v43 respaldo: si Plotly no disparó plotly_click (clic en el borde de la
+   barra, re-render en curso, handler aún no enlazado), el clic DOM sobre
+   una barra/rebanada/leyenda se traduce por geometría al mismo detalle.
+   Un solo listener por contenedor, instalado una vez. */
+function cgInstallPlotFallback(node){
+  if(node._cgFallback)return; node._cgFallback=true;
+  node.addEventListener('click',function(e){
+    var t0=Date.now();
+    setTimeout(function(){
+      if(node._cgLastPlotClick&&node._cgLastPlotClick>=t0-50)return; /* Plotly ya lo atendió */
+      if(document.getElementById('drillModal').classList.contains('show'))return;
+      var handlers=node._cgHandlers; if(!handlers||node._cgIsGauge)return;
+      /* leyenda */
+      var leg=e.target.closest?e.target.closest('.legendtoggle,.traces'):null;
+      if(leg){
+        var traces=node.querySelectorAll('.legend .traces');
+        var idx=-1; traces.forEach(function(tr,i){if(tr===leg||tr.contains(leg))idx=i;});
+        if(idx>=0&&node.data){
+          var tr=node.data[Math.min(idx,node.data.length-1)];
+          if(tr&&tr.type==='pie'&&tr.labels&&tr.labels[idx]!=null){
+            cgHlApply(node,{curve:0,point:idx});
+            if(handlers.legend){try{handlers.legend({curveNumber:idx,label:tr.labels[idx],data:{labels:tr.labels,name:tr.labels[idx]}});}catch(err){}}
+            if(!document.getElementById('drillModal').classList.contains('show'))cgCrossDrill('cat',tr.labels[idx]);
+          }else if(tr){
+            cgHlApply(node,{curve:idx,point:null});
+            if(handlers.legend){try{handlers.legend({curveNumber:idx,data:{name:tr.name}});}catch(err){}}
+            if(!document.getElementById('drillModal').classList.contains('show')&&tr.name)cgGenericDrill(node,{curveNumber:idx,label:tr.name});
+          }
+        }
+        return;
+      }
+      /* barra/rebanada/punto: buscar la forma bajo el clic o la más cercana en su eje */
+      var shapes=node.querySelectorAll('.barlayer path,.slice path,.points path,.scatterlayer path');
+      if(!shapes.length||!node.data)return;
+      var best=null,bestD=1e18;
+      shapes.forEach(function(sh){
+        var r=sh.getBoundingClientRect(); if(!r.width&&!r.height)return;
+        var dx=e.clientX<r.left?r.left-e.clientX:(e.clientX>r.right?e.clientX-r.right:0);
+        var dy=e.clientY<r.top?r.top-e.clientY:(e.clientY>r.bottom?e.clientY-r.bottom:0);
+        var d=dx*dx+dy*dy;
+        if(d<bestD){bestD=d;best={sh:sh,r:r};}
+      });
+      if(!best||bestD>30*30)return; /* clic lejos de todo: no inventar */
+      /* mapear la forma a curva/punto por orden en el DOM */
+      var all=[].slice.call(node.querySelectorAll('.barlayer path,.slice path'));
+      var gi=all.indexOf(best.sh);
+      var curve=0,point=gi,acc=0;
+      for(var i=0;i<node.data.length;i++){
+        var tr2=node.data[i];
+        var n=tr2.type==='pie'?(tr2.labels||[]).length:((tr2.orientation==='h'?tr2.y:tr2.x)||[]).length;
+        if(gi>=0&&gi<acc+n){curve=i;point=gi-acc;break;}
+        acc+=n;
+      }
+      var tr3=node.data[curve]; if(!tr3)return;
+      cgHlApply(node,{curve:curve,point:point});
+      var pt={curveNumber:curve,pointNumber:point,
+        x:tr3.x?tr3.x[point]:null,y:tr3.y?tr3.y[point]:null,
+        label:tr3.labels?tr3.labels[point]:null};
+      if(handlers.click){try{handlers.click({points:[pt]});}catch(err){}}
+      if(!document.getElementById('drillModal').classList.contains('show'))cgGenericDrill(node,pt);
+    },90);
+  });
+}
+/* Detalle genérico desde un punto, cuando el handler propio no abrió modal. */
+function cgGenericDrill(node,pt){
+  if(!pt||!node.data)return;
+  var tr=node.data[pt.curveNumber||0]; if(!tr)return;
+  if(pt.label){cgCrossDrill('cat',pt.label);return;}
+  var horiz=tr.orientation==='h';
+  var catVal=horiz?pt.y:pt.x;
+  if(typeof catVal==='string'){
+    var pp=cgPeriodoDeEtiqueta(catVal);
+    if(pp){cgCrossDrill('periodo',pp);return;}
+    var di=DIAS.indexOf(catVal);
+    if(di>=0){cgCrossDrill('dow',di);return;}
+    cgCrossDrill(horiz?'cat':'cat',catVal);return;
+  }
+  if(tr.name){var y=parseInt(tr.name);if(y>1900){cgCrossDrill('ano',y);return;}}
 }
 function cgPeriodoDeEtiqueta(lbl){var p=String(lbl).split('-');var mi=MN.indexOf(p[0])+1;if(mi<1||!p[1])return null;return{ano:2000+parseInt(p[1]),mes:mi};}
 function cgPurge(el){if(cgPlotlyOK()&&Plotly.purge){try{Plotly.purge(el);}catch(e){}}}
@@ -1373,7 +1488,8 @@ function initF(preserveState) {
      recibía su clase .on después: eso era el parpadeo. Ahora si los años
      no cambiaron, los nodos quedan intactos y solo se sincroniza .on. */
   if(!preserveState){
-    CG_YEAR=(prevYears&&prevYears.length===1)?+prevYears[0]:null;
+    var _allY=(ST.years||[]);
+    CG_YEARS=(prevYears&&prevYears.length&&prevYears.length<_allY.length)?prevYears.slice():null;
   }
   var c = document.getElementById('yearChecks');
   if (c) {
@@ -1386,7 +1502,7 @@ function initF(preserveState) {
         var b=document.createElement('button');
         b.type='button'; b.className='yr-btn'; b.textContent=label;
         b.setAttribute('data-year',val);
-        b.addEventListener('click',function(){ cgSetYear(val); });
+        b.addEventListener('click',function(){ cgToggleYear(val); });
         seg.appendChild(b);
       };
       mkBtn('all','Todos');
@@ -1517,12 +1633,12 @@ function cgCross(kind, value) {
     /* value = {ano, mes}: deja solo ese año+mes, o limpia si ya estaba así */
     var mos = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos.push(+c.value); });
-    var yaSolo = CG_YEAR === value.ano && mos.length === 1 && mos[0] === value.mes;
-    CG_YEAR = yaSolo ? null : value.ano; cgSyncYearBtns();
+    var yaSolo = CG_YEARS && CG_YEARS.length===1 && CG_YEARS[0]===value.ano && mos.length === 1 && mos[0] === value.mes;
+    CG_YEARS = yaSolo ? null : [value.ano]; cgSyncYearBtns();
     document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = yaSolo ? false : (+c.value === value.mes); });
     updateMonthBtnLabel();
   } else if (kind === 'ano') {
-    CG_YEAR = (CG_YEAR === value) ? null : value; cgSyncYearBtns();
+    if(CG_YEARS==null) CG_YEARS=[value]; else { var _ai=CG_YEARS.indexOf(value); if(_ai>=0)CG_YEARS.splice(_ai,1); else CG_YEARS.push(value); if(!CG_YEARS.length||CG_YEARS.length>=(ST.years||[]).length)CG_YEARS=null; else CG_YEARS.sort(function(a,b){return a-b;}); } cgSyncYearBtns();
   } else if (kind === 'mes') {
     var mos2 = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos2.push(+c.value); });
@@ -1537,9 +1653,9 @@ function cgCross(kind, value) {
   else if(kind==='cuenta'){_lbl='Cuenta '+value;_on=CG_XF.cuentas.indexOf(value)>=0;}
   else if(kind==='dow'){_lbl=CG_DIAS_L[value];_on=CG_XF.dow===value;}
   else if(kind==='tipo'){_lbl=value==='gastos'?'Solo gastos':'Solo ingresos';_on=CG_XF.tipo===value;}
-  else if(kind==='ano'){_lbl=CG_YEAR===value?('Solo '+value):'Años (todos)';_on=CG_YEAR===value;}
+  else if(kind==='ano'){_on=CG_YEARS==null||CG_YEARS.indexOf(value)>=0;_lbl=CG_YEARS==null?'Años (todos)':('Años: '+CG_YEARS.join(', '));}
   else if(kind==='mes'){var _ms=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms.push(+c.value);});_lbl=MN[value-1];_on=_ms.length===1&&_ms[0]===value;}
-  else if(kind==='periodo'){var _ms2=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=CG_YEAR===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
+  else if(kind==='periodo'){var _ms2=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=CG_YEARS&&CG_YEARS.length===1&&CG_YEARS[0]===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
   if(_lbl)cgToast(_on?('Filtro: '+_lbl+' (clic otra vez para quitar)'):('Filtro quitado: '+_lbl));
   applyFilters();
 }
@@ -1573,11 +1689,14 @@ function cgChipsRender() {
   if (CG_XF.dow !== null) {
     chips.push({ label: CG_DIAS_L[CG_XF.dow], actKind: 'dow', actVal: CG_XF.dow, drillKind: 'dow' });
   }
-  box.innerHTML = chips.map(function (ch) {
+  var _html = chips.map(function (ch) {
     return '<span class="cg-chip" data-cg-act="' + cgEsc(ch.actKind) + '" data-cg-val="' + cgEsc(ch.actVal == null ? '' : ch.actVal) + '" title="Clic para quitar este filtro">' + cgEsc(ch.label) +
       (ch.drillKind ? '<button type="button" class="cg-chip-eye" title="Ver movimientos" data-cg-drill="' + cgEsc(ch.drillKind) + '" data-cg-val="' + cgEsc(ch.actVal == null ? '' : ch.actVal) + '">&#128065;</button>' : '') +
       '<button type="button" class="cg-chip-x" title="Quitar filtro" aria-label="Quitar filtro ' + cgEsc(ch.label) + '">&times;</button></span>';
   }).join('');
+  /* v43: no recrear los chips si no cambiaron. Recrear el nodo entre
+     presionar y soltar (auto-sync/applyFilters) perdía el clic en la ×. */
+  if(box._cgHtml!==_html){ box._cgHtml=_html; box.innerHTML=_html; }
 }
 /* v38: delegación única para chips. La × era de 15px: el movimiento natural
    del mouse soltaba fuera del botón y el clic nunca se disparaba. Ahora todo
@@ -1587,14 +1706,23 @@ function cgChipAction(kind, value) {
   if (kind === 'dow') { cgCross('dow', +value); return; }
   cgCross(kind, value);
 }
-document.addEventListener('click', function (e) {
+/* v43: actuar en pointerdown, no esperar al click: si el chip se
+   re-renderiza o el mouse se mueve unos píxeles entre presionar y soltar,
+   el click nunca se dispara y la × parecía muerta. */
+var _cgChipDownAt=0;
+document.addEventListener('pointerdown', function (e) {
   var eye = e.target.closest ? e.target.closest('.cg-chip-eye') : null;
-  if (eye) { e.stopPropagation(); var dk = eye.getAttribute('data-cg-drill'); cgDrillXF(dk, dk === 'dow' ? +eye.getAttribute('data-cg-val') : eye.getAttribute('data-cg-val')); return; }
+  if (eye) { e.preventDefault(); e.stopPropagation(); _cgChipDownAt=Date.now(); var dk = eye.getAttribute('data-cg-drill'); cgDrillXF(dk, dk === 'dow' ? +eye.getAttribute('data-cg-val') : eye.getAttribute('data-cg-val')); return; }
+  var chip = e.target.closest ? e.target.closest('.cg-chip[data-cg-act]') : null;
+  if (chip) { e.preventDefault(); _cgChipDownAt=Date.now(); cgChipAction(chip.getAttribute('data-cg-act'), chip.getAttribute('data-cg-val')); }
+});
+document.addEventListener('click', function (e) {
+  if(Date.now()-_cgChipDownAt<600) return; /* ya actuó pointerdown */
   var chip = e.target.closest ? e.target.closest('.cg-chip[data-cg-act]') : null;
   if (chip) cgChipAction(chip.getAttribute('data-cg-act'), chip.getAttribute('data-cg-val'));
 });
 function cgChipClear(kind) {
-  if (kind === 'years') { CG_YEAR=null; cgSyncYearBtns(); cgToast('Años: Todos'); }
+  if (kind === 'years') { CG_YEARS=null; cgSyncYearBtns(); cgToast('Años: Todos'); }
   if (kind === 'months') { document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; }); updateMonthBtnLabel(); cgToast('Filtro quitado: Meses (todos)'); }
   applyFilters();
 }
@@ -1722,7 +1850,7 @@ filtRaw = function (raw, f) {
 };
 
 function resetF() {
-  CG_YEAR=null; cgSyncYearBtns();
+  CG_YEARS=null; cgSyncYearBtns();
   document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; });
   updateMonthBtnLabel();
   cgClearXF();
@@ -2122,6 +2250,7 @@ function rerenderActiveTab() {
   else if (activeTab.id === 'tab-intel') renderIntel();
 }
 
+var _cgLastPayloadKey=null;
 function loadFromControlGastos(sinceOverride, preserveFilters) {
   try {
     // If opener is alive, pull the freshest state directly before reading localStorage
@@ -2130,6 +2259,11 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     }
     var raw = localStorage.getItem('cg_dashboard_payload');
     if (!raw) return false;
+    /* v43: si el payload es el mismo, no re-renderizar ~30 gráficas:
+       cada re-render dejaba los clics sin handler unos instantes. */
+    var _pkey=raw.length+':'+raw.slice(0,120)+':'+raw.slice(-120);
+    if(preserveFilters&&!sinceOverride&&_pkey===_cgLastPayloadKey)return true;
+    _cgLastPayloadKey=_pkey;
     CG_RAW_PAYLOAD = JSON.parse(raw);
     CG_LAST_TS = CG_RAW_PAYLOAD.generatedAt || Date.now();
     var since = sinceOverride || getSinceDate();
@@ -2140,17 +2274,13 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v42</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v43</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v42 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v43 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
-    applyFilters();
-    renderAccounts();
-    renderPatrimony();
-    renderIntel();
-    rerenderActiveTab();
+    applyFilters(); /* ya renderiza la pestaña activa; las demás al entrar */
     updateStaleBanner();
     return true;
   } catch (e) {
@@ -2247,7 +2377,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v42 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v43 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -2879,8 +3009,8 @@ ensureAnualTab();
   navigator.serviceWorker.addEventListener('controllerchange',function(){
     if(!hadController)return; /* primera instalación: no recargar */
     try{
-      if(sessionStorage.getItem('cg_sw_reloaded_v42'))return;
-      sessionStorage.setItem('cg_sw_reloaded_v42','1');
+      if(sessionStorage.getItem('cg_sw_reloaded_v43'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v43','1');
     }catch(e){}
     if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
     setTimeout(function(){location.reload();},700);

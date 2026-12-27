@@ -5685,7 +5685,7 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=42', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=43', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
   } else {
