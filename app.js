@@ -90,6 +90,16 @@ function advanceDate(iso, freq, anchorDay) {
   if (freq === 'weekly') return addDaysISO(iso, 7);
   return addMonthsISO(iso, 1, anchorDay);
 }
+/* v39: primera ocurrencia ESTRICTAMENTE posterior a hoy. Al crear un
+   recurrente con fecha pasada (o reactivar uno pausado) nunca se generan
+   instancias hacia atrás: el movimiento capturado es el único del pasado. */
+function nextRecurringDate(iso, freq, anchorDay, today) {
+  var t = today || todayISO();
+  var next = advanceDate(String(iso).slice(0, 10), freq, anchorDay);
+  var guard = 0;
+  while (next <= t && guard < 10000) { next = advanceDate(next, freq, anchorDay); guard++; }
+  return next;
+}
 function signed(tx) {
   if (tx.type === 'income' || tx.type === 'transfer_in') return +tx.amount || 0;
   return -(+tx.amount || 0);
@@ -144,7 +154,7 @@ var repDetail = null;
 var transFilterAccount = '';
 var transFilterCategory = '';
 /* Ronda dic 2026 (1): pantalla de Categorías dentro de Más */
-var moreView = 'main'; /* main | categories */
+var moreView = 'main'; /* main | categories | wallets | recurring */
 var catKindView = 'expense'; /* expense | income */
 var collapsedCats = {}; /* id de categoría -> true (subcategorías colapsadas) */
 /* Ronda dic 2026 (v5): grupos de cuentas colapsados en Cuentas (tipo -> true).
@@ -217,7 +227,7 @@ function restoreUIState() {
   if (['daily', 'monthly', 'yearly'].indexOf(s.detailTab) >= 0) detailTab = s.detailTab;
   if (isYM(s.detailMonth)) detailMonth = s.detailMonth;
   if (typeof s.detailYear === 'string' && /^\d{4}$/.test(s.detailYear)) detailYear = s.detailYear;
-  if (['main', 'categories', 'wallets'].indexOf(s.moreView) >= 0) moreView = s.moreView;
+  if (['main', 'categories', 'wallets', 'recurring'].indexOf(s.moreView) >= 0) moreView = s.moreView;
   if (s.catKindView === 'expense' || s.catKindView === 'income') catKindView = s.catKindView;
   /* v32 (M17): también se restauran modo/año de presupuestos, cartera activa
      y búsqueda. La cartera se valida después contra myWallets
@@ -3796,10 +3806,88 @@ async function exportExcel() {
   } catch (e) { alert('No se pudo descargar el Excel: ' + (e.message || e)); }
 }
 
+
+/* ---------- Recurrentes (v39): gestionar plantillas ---------- */
+function showRecurring() { moreView = 'recurring'; render(); syncBackSentinel(); }
+function recFreqLabel(f) { return { daily: 'Diario', weekly: 'Semanal', monthly: 'Mensual' }[f] || 'Mensual'; }
+function renderRecurring() {
+  var recMap = curRecurring();
+  var curWName = currentWalletId === 'personal' ? 'Mi cartera' : ((walletData[currentWalletId] && walletData[currentWalletId].name) || 'Cartera conjunta');
+  var html = '<div class="acchead"><button class="backbtn" type="button" aria-label="Volver" onclick="showMoreMain()">' + BACK_ICON_SVG + '</button><h2>Recurrentes</h2></div>';
+  html += '<p class="small">Cartera activa: <b>' + esc(curWName) + '</b>. Al crear o reactivar un recurrente, la próxima fecha siempre queda en el futuro: nunca se generan movimientos hacia atrás. Eliminar una plantilla no borra los movimientos ya generados.</p>';
+  var ids = Object.keys(recMap).sort(function (a, b) {
+    var ta = recMap[a] || {}, tb = recMap[b] || {};
+    if (!!ta.active !== !!tb.active) return ta.active ? -1 : 1;
+    return String(ta.nextDate || '') < String(tb.nextDate || '') ? -1 : 1;
+  });
+  if (!ids.length) html += '<div class="card muted">Aún no hay recurrentes en esta cartera. Crea uno al capturar un ingreso o gasto con la opción "Repetir cada".</div>';
+  ids.forEach(function (id) {
+    var t = recMap[id] || {};
+    var isInc = t.kind === 'income';
+    var title = (t.description || t.note || t.category || 'Recurrente');
+    html += '<div class="card">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">' +
+      '<b>' + esc(title) + '</b>' +
+      '<span style="font-weight:700;color:' + (isInc ? '#42a5f5' : '#ef5350') + '">' + (isInc ? '+' : '−') + fmt(t.amount || 0) + '</span></div>' +
+      '<p class="small" style="margin:6px 0">' + esc(t.category || 'General') + (t.subcategory ? ' · ' + esc(t.subcategory) : '') +
+      ' · ' + esc(accountName(t.accountId)) + '<br>' + recFreqLabel(t.frequency) +
+      ' · Próxima fecha: <b>' + esc(String(t.nextDate || '—').slice(0, 10)) + '</b>' +
+      ' · ' + (t.active ? 'Activa' : 'Pausada') + '</p>' +
+      '<div class="btnrow">' +
+      '<button class="btn secondary" type="button" onclick="toggleRecurring(\'' + escJsAttr(id) + '\')">' + (t.active ? 'Pausar' : 'Reactivar') + '</button>' +
+      '<button class="btn ghost" type="button" onclick="editRecurring(\'' + escJsAttr(id) + '\')">Editar</button>' +
+      '<button class="btn danger" type="button" onclick="deleteRecurring(\'' + escJsAttr(id) + '\')">Eliminar</button>' +
+      '</div></div>';
+  });
+  $('moreContent').innerHTML = html;
+}
+async function toggleRecurring(id) {
+  var t = curRecurring()[id]; if (!t) return;
+  var updates = {};
+  var path = basePath() + '/recurring/' + id;
+  if (t.active) {
+    updates[path + '/active'] = false;
+  } else {
+    updates[path + '/active'] = true;
+    /* Reactivar nunca rellena el pasado: si la fecha quedó atrás, salta a la primera futura. */
+    if (String(t.nextDate || '') <= todayISO()) {
+      var anchor = t.anchorDay || +String(t.nextDate || todayISO()).slice(8, 10) || 1;
+      updates[path + '/nextDate'] = nextRecurringDate(String(t.nextDate || todayISO()).slice(0, 10), t.frequency || 'monthly', anchor);
+    }
+  }
+  try { await dbUpdate(updates); render(); } catch (e) { alert('No se pudo actualizar: ' + (e.message || e)); }
+}
+async function editRecurring(id) {
+  var t = curRecurring()[id]; if (!t) return;
+  var amtStr = prompt('Monto del recurrente:', String(t.amount || ''));
+  if (amtStr === null) return;
+  var amt = parseFloat(String(amtStr).replace(/[$,\s]/g, ''));
+  if (!isFinite(amt) || amt <= 0) { alert('Monto no válido.'); return; }
+  var dateStr = prompt('Próxima fecha (AAAA-MM-DD):', String(t.nextDate || '').slice(0, 10));
+  if (dateStr === null) return;
+  dateStr = String(dateStr).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) { alert('Fecha no válida. Usa AAAA-MM-DD.'); return; }
+  var anchor = +dateStr.slice(8, 10) || t.anchorDay || 1;
+  var next = dateStr;
+  if (next <= todayISO()) next = nextRecurringDate(dateStr, t.frequency || 'monthly', anchor);
+  var path = basePath() + '/recurring/' + id;
+  var updates = {};
+  updates[path + '/amount'] = amt;
+  updates[path + '/nextDate'] = next;
+  updates[path + '/anchorDay'] = anchor;
+  try { await dbUpdate(updates); render(); } catch (e) { alert('No se pudo guardar: ' + (e.message || e)); }
+}
+async function deleteRecurring(id) {
+  var t = curRecurring()[id]; if (!t) return;
+  if (!confirm('¿Eliminar esta plantilla recurrente? Los movimientos ya generados NO se borran; solo deja de repetirse.')) return;
+  try { await dbRemove(basePath() + '/recurring/' + id); render(); } catch (e) { alert('No se pudo eliminar: ' + (e.message || e)); }
+}
+
 /* ---------- Más (ajustes, respaldo, carteras) ---------- */
 function renderMore() {
   if (moreView === 'categories') { renderCategories(); return; }
   if (moreView === 'wallets') { renderWalletsManager(); return; }
+  if (moreView === 'recurring') { renderRecurring(); return; }
   var html = '';
   html += '<div class="card"><h3>Moneda</h3>' +
     '<div class="field"><label for="currencySelBtn">Moneda de la cartera</label>' +
@@ -3811,6 +3899,12 @@ function renderMore() {
   html += '<div class="card"><h3>Categorías</h3>' +
     '<p class="muted">Gestiona las categorías y subcategorías de tus ingresos y gastos. Son las que aparecen en el formulario de movimientos.</p>' +
     '<button class="btn secondary" type="button" onclick="showCategories()">Gestionar categorías</button></div>';
+
+
+  var recCount = Object.keys(curRecurring()).length;
+  html += '<div class="card"><h3>Recurrentes</h3>' +
+    '<p class="muted">Movimientos que se repiten solos (diario, semanal o mensual) en esta cartera (' + recCount + (recCount === 1 ? ' plantilla' : ' plantillas') + '). Pausa, reactiva, edita o elimina plantillas; los movimientos ya generados no se borran.</p>' +
+    '<button class="btn secondary" type="button" onclick="showRecurring()">Gestionar recurrentes</button></div>';
 
   var sharedCount = Object.keys(myWallets).length;
   html += '<div class="card"><h3>Carteras conjuntas</h3>' +
@@ -5162,7 +5256,7 @@ async function saveForm(keepOpen) {
         await dbSet(basePath() + '/recurring/' + uid(), {
           kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
           subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
-          frequency: repeat, anchorDay: anchorDay, nextDate: advanceDate(date, repeat, anchorDay), active: true, createdAt: Date.now()
+          frequency: repeat, anchorDay: anchorDay, nextDate: nextRecurringDate(date, repeat, anchorDay), active: true, createdAt: Date.now()
         });
       }
     }
@@ -5546,7 +5640,7 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=38', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=39', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
   } else {
