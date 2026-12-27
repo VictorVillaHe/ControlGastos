@@ -1957,6 +1957,7 @@ function countCategoryTxs(name, kind) {
 function recurringGeneratedId(tid, dateStr) {
   return 'rec_' + String(tid).replace(/[^A-Za-z0-9_-]/g, '_') + '_' + String(dateStr).slice(0, 10);
 }
+var _recRunning = {};
 async function generateRecurring(targetWalletId) {
   if (!currentUser) return; /* v14: corre también sin internet (dbUpdate encola) */
   var targets = targetWalletId
@@ -1965,6 +1966,9 @@ async function generateRecurring(targetWalletId) {
   var today = todayISO();
   for (var ti = 0; ti < targets.length; ti++) {
     var wid = targets[ti];
+    if (_recRunning[wid]) continue;
+    _recRunning[wid] = true;
+    try {
     var isPersonal = wid === 'personal';
     var recMap = isPersonal ? recurring : ((walletData[wid] || {}).recurring || {});
     var txMap = isPersonal ? transactions : ((walletData[wid] || {}).transactions || {});
@@ -2007,6 +2011,9 @@ async function generateRecurring(targetWalletId) {
     if (changed) {
       /* Por cartera: un fallo (ruta denegada) en una no tumba las demás. */
       try { await dbUpdate(updates); } catch (e) { console.warn('No se pudieron generar recurrentes en ' + wid + ':', e); }
+    }
+    } finally {
+      _recRunning[wid] = false;
     }
   }
 }
@@ -3892,6 +3899,11 @@ async function editRecurring(id) {
   if (dateStr === null) return;
   dateStr = String(dateStr).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) { alert('Fecha no válida. Usa AAAA-MM-DD.'); return; }
+  var dp = dateStr.split('-'), dy = +dp[0], dm = +dp[1], dd = +dp[2];
+  var chkD = new Date(dy, dm - 1, dd);
+  if (chkD.getFullYear() !== dy || chkD.getMonth() !== dm - 1 || chkD.getDate() !== dd) {
+    alert('Esa fecha no existe en el calendario. Revisa mes y día.'); return;
+  }
   var anchor = +dateStr.slice(8, 10) || t.anchorDay || 1;
   var next = dateStr;
   if (next <= todayISO()) next = nextRecurringDate(dateStr, t.frequency || 'monthly', anchor);
@@ -5685,7 +5697,7 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=44', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=45', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
   } else {

@@ -3,7 +3,7 @@
    en CADA publicación (v1, v2, v3...): si sw.js no cambia, el navegador no
    detecta la actualización y los dispositivos que ya abrieron la app se
    quedan para siempre con la versión vieja en caché (eso pasó con v2). */
-var CACHE_NAME = 'controlgastos-v44';
+var CACHE_NAME = 'controlgastos-v45';
 var PLOTLY_CACHE = 'controlgastos-plotly-v32';
 var ASSETS = [
   './',
@@ -96,7 +96,7 @@ self.addEventListener('fetch', function (event) {
     return;
   }
   event.respondWith(
-    caches.match(event.request).then(function (cached) {
+    caches.match(event.request, { ignoreSearch: true }).then(function (cached) {
       return cached || fetch(event.request).then(function (resp) {
         // Solo cacheamos respuestas válidas del mismo origen.
         if (resp && resp.ok && new URL(event.request.url).origin === self.location.origin) {

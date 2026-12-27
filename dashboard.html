@@ -175,7 +175,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v44</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v45</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -268,7 +268,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v44</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v45</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
@@ -326,7 +326,7 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
-var CG_DASH_VERSION='v44';
+var CG_DASH_VERSION='v45';
 try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
 var _cgToastTimer=null;
 function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
@@ -518,8 +518,9 @@ function cgPlotShapes(node){
   var out=[];
   if(!node.data)return out;
   var barGroups=node.querySelectorAll('.barlayer .trace');
+  var barIdx=[];node.data.forEach(function(tr,i){if(tr.type==='bar'||!tr.type)barIdx.push(i);});
   barGroups.forEach(function(g,gi){
-    g.querySelectorAll('path').forEach(function(sh,pi){out.push({sh:sh,curve:gi,point:pi,kind:'bar'});});
+    g.querySelectorAll('path').forEach(function(sh,pi){out.push({sh:sh,curve:barIdx[gi]!=null?barIdx[gi]:gi,point:pi,kind:'bar'});});
   });
   var slices=node.querySelectorAll('.pielayer .slice');
   if(slices.length){
@@ -552,10 +553,27 @@ function cgResolvePlot(node,x,y,target){
     if(leg){
       var traces=node.querySelectorAll('.legend .traces'),idx=-1;
       traces.forEach(function(tr,i){if(tr===leg||tr.contains(leg))idx=i;});
-      if(idx>=0)return{kind:'legend',index:idx};
+      var ltxtEl=leg.querySelector('.legendtext');
+      var ltxt=ltxtEl?(ltxtEl.textContent||'').trim():'';
+      if(idx>=0)return{kind:'legend',index:idx,text:ltxt};
     }
     var tick=el.closest('.xtick,.ytick');
     if(tick){var tx=(tick.textContent||'').trim(); if(tx)return{kind:'tick',text:tx};}
+    var slice=el.closest('.pielayer .slice');
+    if(slice&&node.data){
+      var allSlices=node.querySelectorAll('.pielayer .slice'),si=-1;
+      allSlices.forEach(function(sl,i){if(sl===slice||sl.contains(slice))si=i;});
+      if(si>=0){
+        var pCurves=[];node.data.forEach(function(tr,i){if(tr.type==='pie')pCurves.push(i);});
+        var acc=0,ci=0;
+        for(var k=0;k<pCurves.length;k++){
+          var n=(node.data[pCurves[k]].labels||[]).length;
+          if(si<acc+n){ci=k;break;}
+          acc+=n;
+        }
+        return{kind:'point',curve:pCurves[ci]!=null?pCurves[ci]:0,point:si-acc};
+      }
+    }
   }
   var shapes=cgPlotShapes(node);
   if(!shapes.length)return null;
@@ -591,7 +609,7 @@ function cgFirePlot(node,res){
   if(!res)return false;
   var handlers=node._cgHandlers; if(!handlers)return false;
   node._cgPointerAt=Date.now();
-  window._cgSuppressBackdropUntil=Date.now()+2500;
+  window._cgSuppressBackdropUntil=Date.now()+450;
   if(res.kind==='gauge'){if(handlers.click){try{handlers.click({points:[]});}catch(e){}}return true;}
   if(res.kind==='tick'){
     var sel=cgHlApply(node,cgHlFromTick(node,res.text));
@@ -605,17 +623,28 @@ function cgFirePlot(node,res){
     return true;
   }
   if(res.kind==='legend'){
-    var idx=res.index; if(!node.data)return false;
-    var tr=node.data[Math.min(idx,node.data.length-1)]; if(!tr)return false;
-    if(tr.type==='pie'&&tr.labels&&tr.labels[idx]!=null){
-      cgHlApply(node,{curve:node.data.indexOf(tr),point:idx});
-      if(handlers.legend){try{handlers.legend({curveNumber:idx,label:tr.labels[idx],data:{labels:tr.labels,name:tr.labels[idx]}});}catch(e){}}
-      if(!document.getElementById('drillModal').classList.contains('show'))cgCrossDrill('cat',tr.labels[idx]);
-    }else{
-      cgHlApply(node,{curve:idx,point:null});
-      if(handlers.legend){try{handlers.legend({curveNumber:idx,data:tr});}catch(e){}}
-      if(!document.getElementById('drillModal').classList.contains('show')&&tr.name)cgGenericDrill(node,{curveNumber:idx,label:tr.name});
+    var idx=res.index, ltxt=res.text||''; if(!node.data)return false;
+    var pieTr=node.data.find(function(t){return t&&t.type==='pie'&&t.labels;});
+    if(pieTr){
+      var pi=ltxt?pieTr.labels.indexOf(ltxt):-1;
+      if(pi<0)pi=Math.min(idx,pieTr.labels.length-1);
+      if(pi>=0&&pieTr.labels[pi]!=null){
+        cgHlApply(node,{curve:node.data.indexOf(pieTr),point:pi});
+        if(handlers.legend){try{handlers.legend({curveNumber:pi,label:pieTr.labels[pi],data:{labels:pieTr.labels,name:pieTr.labels[pi]}});}catch(e){}}
+        if(!document.getElementById('drillModal').classList.contains('show'))cgCrossDrill('cat',pieTr.labels[pi]);
+        return true;
+      }
     }
+    var ti=-1;
+    if(ltxt){ti=node.data.findIndex(function(t){return t&&String(t.name||'')===ltxt;});}
+    if(ti<0){
+      var vis=[];node.data.forEach(function(t,i){if(t&&t.showlegend!==false)vis.push(i);});
+      ti=vis[idx]!=null?vis[idx]:Math.min(idx,node.data.length-1);
+    }
+    var tr=node.data[ti]; if(!tr)return false;
+    cgHlApply(node,{curve:ti,point:null});
+    if(handlers.legend){try{handlers.legend({curveNumber:ti,data:tr});}catch(e){}}
+    if(!document.getElementById('drillModal').classList.contains('show')&&tr.name)cgGenericDrill(node,{curveNumber:ti,label:tr.name});
     return true;
   }
   var tr3=node.data&&node.data[res.curve]; if(!tr3)return false;
@@ -683,7 +712,7 @@ function switchTab(n,el){document.querySelectorAll('.tab').forEach(function(t){t
 function fl(d,f){return d.filter(function(x){if(f.years.length>0&&f.years.indexOf(x.Ano)<0)return false;if(f.month&&x.Mes!==f.month)return false;return true})}
 function lr(ys){var n=ys.length;if(n<2)return{slope:0,predict:function(){return ys[0]||0}};var sx=0,sy=0,sxy=0,sxx=0;for(var i=0;i<n;i++){sx+=i;sy+=ys[i];sxy+=i*ys[i];sxx+=i*i}var sl=(n*sxy-sx*sy)/(n*sxx-sx*sx);var ic=(sy-sl*sx)/n;return{slope:sl,predict:function(x){return sl*x+ic}}}
 function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.length>0&&f.years.indexOf(r.ano)<0)return false;if(f&&f.month&&r.mes!==f.month)return false;return true}).sort(function(a,b){return b.fecha>a.fecha?1:-1})}
-function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');window._cgDrillAt=Date.now();document.getElementById('drillModal').classList.add('show')}
+function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+cgEsc(x.l)+'</div><div class="dv">'+cgEsc(x.v)+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+cgEsc(r.fecha)+'</td><td>'+cgEsc(r.categoria||'--')+'</td><td>'+cgEsc(r.sub||'--')+'</td><td>'+cgEsc(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+cgEsc(r.cuenta)+'</td></tr>'}).join('');window._cgDrillAt=Date.now();document.getElementById('drillModal').classList.add('show')}
 function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
 document.getElementById('drillModal').addEventListener('click',function(e){if(Date.now()-(window._cgDrillAt||0)<400)return;if(window._cgSuppressBackdropUntil&&Date.now()<window._cgSuppressBackdropUntil){window._cgSuppressBackdropUntil=0;return;}if(e.target===document.getElementById('drillModal'))closeDrill()});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrill();});
@@ -2362,10 +2391,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v44</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + cgEsc(CG_RAW_PAYLOAD.walletName) + ' <span class="cg-ver" id="cgVerBadge">Dashboard v45</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v44 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v45 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters(); /* ya renderiza la pestaña activa; las demás al entrar */
@@ -2465,7 +2494,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v44 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v45 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -3087,7 +3116,7 @@ ensureAnualTab();
    recargar una sola vez (sin borrar datos; payload/filtros viven en
    localStorage). Evita quedarse en una versión vieja sin darse cuenta. */
 (function(){
-  if(typeof navigator==='undefined'||!('serviceWorker' in navigator))return;
+  if(typeof navigator==='undefined'||!navigator.serviceWorker)return;
   var hadController=!!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('./sw.js').then(function(reg){
     reg.update();
@@ -3097,8 +3126,8 @@ ensureAnualTab();
   navigator.serviceWorker.addEventListener('controllerchange',function(){
     if(!hadController)return; /* primera instalación: no recargar */
     try{
-      if(sessionStorage.getItem('cg_sw_reloaded_v44'))return;
-      sessionStorage.setItem('cg_sw_reloaded_v44','1');
+      if(sessionStorage.getItem('cg_sw_reloaded_v45'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v45','1');
     }catch(e){}
     if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
     setTimeout(function(){location.reload();},700);
