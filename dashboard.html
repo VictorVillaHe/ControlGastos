@@ -173,7 +173,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v39</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v40</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -266,7 +266,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v39</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v40</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
@@ -2120,10 +2120,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v39</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v40</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v39 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v40 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters();
@@ -2227,7 +2227,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v39 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v40 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
