@@ -100,6 +100,31 @@ function nextRecurringDate(iso, freq, anchorDay, today) {
   while (next <= t && guard < 10000) { next = advanceDate(next, freq, anchorDay); guard++; }
   return next;
 }
+/* v40: decidir si guardar con "Repetir cada" crea plantilla. También al
+   EDITAR un movimiento existente (antes solo al crear, y Victor guardaba
+   en edición sin que pasara nada). No duplica: si el movimiento ya fue
+   generado por una plantilla (generatedKey) o ya existe una plantilla
+   activa equivalente (tipo/cuenta/categoría/monto/frecuencia/día ancla),
+   no crea otra. La próxima fecha nunca mira atrás (v39). */
+function recurringTemplateDecision(recMap, tx, repeat, date, today, generatedKey) {
+  if (!repeat || repeat === 'none') return { action: 'none' };
+  if (generatedKey) return { action: 'generated' };
+  var anchorDay = +String(date).slice(8, 10) || 1;
+  var cat = (tx && tx.category) || 'General';
+  var amount = Math.round((+((tx && tx.amount) || 0)) * 100);
+  var exists = Object.values(recMap || {}).some(function (t) {
+    return t && t.active && t.kind === tx.type && t.accountId === tx.accountId &&
+      ((t.category || 'General') === cat) &&
+      Math.round((+t.amount || 0) * 100) === amount &&
+      (t.frequency || 'monthly') === repeat &&
+      (+t.anchorDay || +String(t.nextDate || '').slice(8, 10)) === anchorDay;
+  });
+  if (exists) return { action: 'exists', anchorDay: anchorDay };
+  return {
+    action: 'create', anchorDay: anchorDay,
+    nextDate: nextRecurringDate(date, repeat, anchorDay, today)
+  };
+}
 function signed(tx) {
   if (tx.type === 'income' || tx.type === 'transfer_in') return +tx.amount || 0;
   return -(+tx.amount || 0);
@@ -4812,6 +4837,16 @@ function fillFormForEdit(id) {
       }
     });
   }
+  /* v40: si ya existe plantilla equivalente (o este movimiento fue
+     generado por una), el selector muestra esa frecuencia. */
+  var existingFreq = ['daily', 'weekly', 'monthly'].find(function (fr) {
+    return recurringTemplateDecision(curRecurring(), t, fr, dateOnly(t.date), todayISO(), null).action === 'exists';
+  });
+  if (!existingFreq && t.generatedKey) {
+    var genTpl = curRecurring()[String(t.generatedKey).split('_').slice(0, -1).join('_')];
+    if (genTpl && genTpl.frequency) existingFreq = genTpl.frequency;
+  }
+  if (existingFreq) { $('fRepeat').value = existingFreq; syncRepeatBtn(); }
   $('btnDeleteTx').classList.remove('hidden');
   if ($('btnCloneTx')) $('btnCloneTx').classList.remove('hidden');
 }
@@ -5163,6 +5198,7 @@ function isDuplicateTx(kind, date, accountId, amount, category) {
   });
 }
 async function saveForm(keepOpen) {
+  var recurringToast = '';
   var amount = parseAmount($('fAmount').value);
   if (isNaN(amount) || amount <= 0) { $('formMsg').textContent = 'Escribe un importe mayor que cero.'; return; }
   var date = $('fDate').value || todayISO();
@@ -5250,14 +5286,22 @@ async function saveForm(keepOpen) {
           fbDb.set(fbDb.ref(db, rPath), pendingPhoto).catch(function (e) { console.warn('No se pudo subir recibo:', e); });
         }
       }
-      /* Recurrente: solo al crear (no al editar), solo ingreso/gasto. */
-      if (!formEditId && repeat !== 'none') {
-        var anchorDay = +String(date).slice(8, 10) || 1;
-        await dbSet(basePath() + '/recurring/' + uid(), {
-          kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
-          subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
-          frequency: repeat, anchorDay: anchorDay, nextDate: nextRecurringDate(date, repeat, anchorDay), active: true, createdAt: Date.now()
-        });
+      /* v40: Recurrente al crear Y al editar (solo ingreso/gasto), sin
+         duplicar plantilla equivalente ni una ya generadora. */
+      if (repeat !== 'none') {
+        var decision = recurringTemplateDecision(curRecurring(), tx, repeat, date, todayISO(), tx.generatedKey);
+        var freqLabel = repeatLabel(repeat).toLowerCase();
+        if (decision.action === 'create') {
+          await dbSet(basePath() + '/recurring/' + uid(), {
+            kind: tx.type, amount: tx.amount, accountId: tx.accountId, category: tx.category,
+            subcategory: tx.subcategory, note: tx.note, tag: tx.tag, description: tx.description,
+            frequency: repeat, anchorDay: decision.anchorDay, nextDate: decision.nextDate, active: true, createdAt: Date.now()
+          });
+          recurringToast = 'Recurrente ' + freqLabel + ' creado: próxima fecha ' +
+            decision.nextDate.split('-').reverse().join('/');
+        } else if (decision.action === 'exists' || decision.action === 'generated') {
+          recurringToast = 'Ya existe este recurrente ' + freqLabel + '; no se creó otro.';
+        }
       }
     }
   } catch (e) {
@@ -5265,6 +5309,7 @@ async function saveForm(keepOpen) {
     return;
   }
   if (formKind === 'expense') checkBudgetAlertAfterSave(common.category, date);
+  if (recurringToast) showToast(recurringToast, 'ok');
   if (keepOpen) {
     $('fAmount').value = ''; $('fNote').value = ''; $('fDescription').value = ''; $('fFee').value = '';
     photoDataUrl = null; $('fPhoto').value = ''; $('fPhotoPreview').classList.add('hidden');
@@ -5640,7 +5685,7 @@ function openDesktopDashboard() {
     alert('No se pudo preparar el tablero en el navegador.');
     return;
   }
-  _cgDashWin = window.open('./dashboard.html?v=39', 'cg_dashboard');
+  _cgDashWin = window.open('./dashboard.html?v=40', 'cg_dashboard');
   if (_cgDashWin) {
     try { _cgDashWin.focus(); } catch (e) {}
   } else {
