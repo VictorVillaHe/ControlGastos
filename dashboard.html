@@ -42,9 +42,11 @@ input[type="date"]:focus,select:focus{outline:none;border-color:var(--cg-accent)
 .btn-d{background:var(--cg-surface-2);color:var(--cg-text);border:1px solid var(--cg-border)}
 .btn-d:hover{border-color:var(--cg-expense);color:var(--cg-expense)}
 .year-checks{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-.yr-chk{display:none}.yr-lbl{padding:7px 13px;min-height:32px;display:inline-flex;align-items:center;border-radius:8px;font-size:.78rem;font-weight:600;cursor:pointer;border:1px solid var(--cg-border);color:var(--cg-muted);background:var(--cg-surface);user-select:none;transition:all .15s}
-.yr-all{background:transparent;border-style:dashed}.yr-all.on{background:var(--cg-accent-soft);color:var(--cg-accent-hover);border-color:var(--cg-accent);border-style:solid}
-.yr-chk:checked+.yr-lbl{background:var(--cg-accent-soft);color:var(--cg-accent-hover);border-color:var(--cg-accent)}
+.yr-seg{display:inline-flex;gap:0;border:1px solid var(--cg-border);border-radius:9px;overflow:hidden;background:var(--cg-surface)}
+.yr-btn{appearance:none;border:none;border-right:1px solid var(--cg-border);background:transparent;color:var(--cg-muted);padding:8px 14px;min-height:34px;font-size:.8rem;font-weight:600;cursor:pointer;user-select:none}
+.yr-btn:last-child{border-right:none}
+.yr-btn:hover{color:var(--cg-text)}
+.yr-btn.on{background:var(--cg-accent);color:#fff}
 .ms-wrap{position:relative;display:inline-block}
 .ms-btn{background:var(--cg-surface);color:var(--cg-text);border:1px solid var(--cg-border);padding:6px 11px;border-radius:8px;font-size:.78rem;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-width:110px;justify-content:space-between}
 .ms-btn:hover,.ms-wrap.open .ms-btn{border-color:var(--cg-accent);color:var(--cg-accent-hover)}
@@ -173,7 +175,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v41</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v42</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -199,7 +201,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="ms-wrap" id="cgAccWrap"><button type="button" class="ms-btn" id="cgAccBtn"><span id="cgAccLabel">Cuentas</span><span>&#9662;</span></button><div class="ms-panel cg-panel"><div class="ms-actions"><button type="button" id="cgAccAll">Todas</button><button type="button" id="cgAccNone">Limpiar</button></div><div class="cg-list" id="cgAccList"></div></div></div>
 <span id="cgChips"></span>
 <button type="button" class="btn btn-d" id="cgClearFilters">Limpiar filtros</button>
-<span class="cg-fhint">Clic en una gr&aacute;fica la resalta y abre sus principales movimientos, sin filtrar el dashboard; cerrar el detalle mantiene el resaltado y otro clic en lo mismo lo quita. Los filtros globales est&aacute;n arriba. A&ntilde;o: clic = solo ese a&ntilde;o, otro clic o &laquo;Todos&raquo; = todos. Chip: clic en el chip o su &times; quita el filtro.</span>
+<span class="cg-fhint">Un clic en una gr&aacute;fica la resalta y abre sus principales movimientos, sin filtrar el dashboard. A&ntilde;os: elige Todos o un a&ntilde;o. Los dem&aacute;s filtros globales est&aacute;n arriba.</span>
 </div>
 <div class="cg-empty" id="cgEmpty" style="display:none">Sin movimientos con estos filtros. Quita un filtro (chip) o pulsa &laquo;Limpiar filtros&raquo; para ver todo.</div>
 <div class="stale-banner" id="staleBanner" style="display:none"></div>
@@ -266,11 +268,28 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v41</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v42</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
 var CG_XF = { tipo: 'ambos', cats: [], cuentas: [], dow: null };
+/* v42: años como radio simple. null = Todos; un número = solo ese año.
+   Sin checkboxes, sin toggle oculto, sin Shift. */
+var CG_YEAR = null;
+function cgSelectedYears(){ return CG_YEAR==null ? (ST.years||[]).slice() : [CG_YEAR]; }
+function cgSyncYearBtns(){
+  document.querySelectorAll('.yr-btn').forEach(function(b){
+    var v=b.getAttribute('data-year');
+    var on=(v==='all'&&CG_YEAR==null)||(+v===CG_YEAR);
+    if(b.classList.contains('on')!==on)b.classList.toggle('on',on);
+    b.setAttribute('aria-pressed',on?'true':'false');
+  });
+}
+function cgSetYear(y,quiet){
+  CG_YEAR=(y==null||y==='all')?null:+y;
+  cgSyncYearBtns();
+  if(!quiet){ cgToast(CG_YEAR==null?'Años: Todos':('Año: '+CG_YEAR)); applyFilters(); }
+}
 const MN=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const CL=['#e64a19','#42a5f5','#66bb6a','#ffb74d','#ef5350','#ab47bc','#26c6da','#ffd54f','#8d6e63','#78909c','#ec407a','#9ccc65','#29b6f6','#ffa726','#bdbdbd'];
 const LB={paper_bgcolor:'transparent',plot_bgcolor:'transparent',font:{color:'#ccc',size:11},margin:{l:55,r:20,t:10,b:50}};
@@ -292,12 +311,12 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
-var CG_DASH_VERSION='v41';
+var CG_DASH_VERSION='v42';
 try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
 var _cgToastTimer=null;
 function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
 
-/* v41 (aclaración de Victor): clic en gráfica resalta SOLO dentro de esa
+/* v42 (aclaración de Victor): clic en gráfica resalta SOLO dentro de esa
    gráfica según la leyenda/elemento clicado Y abre los principales
    movimientos de ese elemento. NO filtra el dashboard ni agrega chips;
    los filtros globales viven solo en la barra superior. Cerrar el modal
@@ -323,7 +342,9 @@ function cgHlApply(node,sel){
   /* sel={curve,point} point=null => serie completa */
   if(!node||sel==null)return false;
   var key=sel.curve+':'+(sel.point==null?'*':sel.point);
-  if(node._cgSel===key){cgHlClear(node);return false;}
+  /* v42: sin estado intermedio: cada clic resalta y abre el detalle.
+     Antes el 2o clic en lo mismo solo quitaba el resaltado y parecía
+     que hacían falta dos clics para ver los movimientos. */
   if(!node._cgOrig&&node.data){
     node._cgOrig=node.data.map(function(tr){return{opacity:tr.opacity,markerOpacity:tr.marker?tr.marker.opacity:null,lineColor:(tr.marker&&tr.marker.line)?tr.marker.line.color:null,lineWidth:(tr.marker&&tr.marker.line)?tr.marker.line.width:null};});
     node._cgOrigShapes=(node.layout&&node.layout.shapes)?node.layout.shapes.slice():[];
@@ -459,9 +480,9 @@ function switchTab(n,el){document.querySelectorAll('.tab').forEach(function(t){t
 function fl(d,f){return d.filter(function(x){if(f.years.length>0&&f.years.indexOf(x.Ano)<0)return false;if(f.month&&x.Mes!==f.month)return false;return true})}
 function lr(ys){var n=ys.length;if(n<2)return{slope:0,predict:function(){return ys[0]||0}};var sx=0,sy=0,sxy=0,sxx=0;for(var i=0;i<n;i++){sx+=i;sy+=ys[i];sxy+=i*ys[i];sxx+=i*i}var sl=(n*sxy-sx*sy)/(n*sxx-sx*sx);var ic=(sy-sl*sx)/n;return{slope:sl,predict:function(x){return sl*x+ic}}}
 function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.length>0&&f.years.indexOf(r.ano)<0)return false;if(f&&f.month&&r.mes!==f.month)return false;return true}).sort(function(a,b){return b.fecha>a.fecha?1:-1})}
-function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');document.getElementById('drillModal').classList.add('show')}
+function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');window._cgDrillAt=Date.now();document.getElementById('drillModal').classList.add('show')}
 function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
-document.getElementById('drillModal').addEventListener('click',function(e){if(e.target===document.getElementById('drillModal'))closeDrill()});
+document.getElementById('drillModal').addEventListener('click',function(e){if(Date.now()-(window._cgDrillAt||0)<400)return;if(e.target===document.getElementById('drillModal'))closeDrill()});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrill();});
 
 
@@ -1339,8 +1360,7 @@ function updateMonthBtnLabel() {
 function initF(preserveState) {
   var prevYears = null, prevMonths = null;
   if (preserveState) {
-    prevYears = [];
-    document.querySelectorAll('.yr-chk:checked').forEach(function (c) { prevYears.push(+c.value); });
+    prevYears = cgSelectedYears();
     prevMonths = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { prevMonths.push(+c.value); });
   } else {
@@ -1348,38 +1368,32 @@ function initF(preserveState) {
     var saved = readDashFilters();
     if (saved) { prevYears = saved.years; prevMonths = saved.months; }
   }
+  /* v42: botones de año creados UNA vez. El auto-sync (storage/focus)
+     llamaba initF y recreaba los botones con transition:all, y "Todos"
+     recibía su clase .on después: eso era el parpadeo. Ahora si los años
+     no cambiaron, los nodos quedan intactos y solo se sincroniza .on. */
+  if(!preserveState){
+    CG_YEAR=(prevYears&&prevYears.length===1)?+prevYears[0]:null;
+  }
   var c = document.getElementById('yearChecks');
   if (c) {
-    c.innerHTML = '';
-    ST.years.forEach(function (y) {
-      var id = 'yr_' + y;
-      var ch = document.createElement('input');
-      ch.type = 'checkbox';
-      ch.id = id;
-      ch.value = y;
-      ch.className = 'yr-chk';
-      ch.checked = (prevYears && prevYears.length) ? prevYears.indexOf(y) >= 0 : true;
-      ch.addEventListener('change', function () { applyFilters(); });
-      var lb = document.createElement('label');
-      lb.htmlFor = id;
-      lb.className = 'yr-lbl';
-      lb.textContent = y;
-      lb.title = 'Clic: solo ' + y + ' (otro clic: todos). Shift+clic: varios años';
-      (function (yy) {
-        lb.addEventListener('click', function (e) {
-          if (e.shiftKey || e.metaKey || e.ctrlKey) return; /* multiselección clásica */
-          e.preventDefault();
-          cgCross('ano', yy);
-        });
-      })(y);
-      c.appendChild(ch);
-      c.appendChild(lb);
-    });
-    var allBtn = document.createElement('button');
-    allBtn.type = 'button'; allBtn.id = 'yrAllBtn'; allBtn.className = 'yr-lbl yr-all';
-    allBtn.textContent = 'Todos'; allBtn.title = 'Quitar filtro de años: ver todos';
-    allBtn.addEventListener('click', function () { cgYearsAll(); });
-    c.insertBefore(allBtn, c.firstChild);
+    var sig=(ST.years||[]).join(',');
+    if(c.getAttribute('data-sig')!==sig){
+      c.setAttribute('data-sig',sig);
+      c.innerHTML='';
+      var seg=document.createElement('div'); seg.className='yr-seg'; seg.setAttribute('role','group'); seg.setAttribute('aria-label','Años');
+      var mkBtn=function(val,label){
+        var b=document.createElement('button');
+        b.type='button'; b.className='yr-btn'; b.textContent=label;
+        b.setAttribute('data-year',val);
+        b.addEventListener('click',function(){ cgSetYear(val); });
+        seg.appendChild(b);
+      };
+      mkBtn('all','Todos');
+      (ST.years||[]).forEach(function(y){ mkBtn(String(y),String(y)); });
+      c.appendChild(seg);
+    }
+    cgSyncYearBtns();
   }
   var grid = document.getElementById('msGrid');
   if (grid) {
@@ -1501,18 +1515,14 @@ function cgCross(kind, value) {
     CG_XF.tipo = (CG_XF.tipo === value) ? 'ambos' : value;
   } else if (kind === 'periodo') {
     /* value = {ano, mes}: deja solo ese año+mes, o limpia si ya estaba así */
-    var yrs = [], mos = [];
-    document.querySelectorAll('.yr-chk:checked').forEach(function (c) { yrs.push(+c.value); });
+    var mos = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos.push(+c.value); });
-    var yaSolo = yrs.length === 1 && yrs[0] === value.ano && mos.length === 1 && mos[0] === value.mes;
-    document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = yaSolo ? true : (+c.value === value.ano); });
+    var yaSolo = CG_YEAR === value.ano && mos.length === 1 && mos[0] === value.mes;
+    CG_YEAR = yaSolo ? null : value.ano; cgSyncYearBtns();
     document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = yaSolo ? false : (+c.value === value.mes); });
     updateMonthBtnLabel();
   } else if (kind === 'ano') {
-    var yrs2 = [];
-    document.querySelectorAll('.yr-chk:checked').forEach(function (c) { yrs2.push(+c.value); });
-    var yaSolo2 = yrs2.length === 1 && yrs2[0] === value;
-    document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = yaSolo2 ? true : (+c.value === value); });
+    CG_YEAR = (CG_YEAR === value) ? null : value; cgSyncYearBtns();
   } else if (kind === 'mes') {
     var mos2 = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos2.push(+c.value); });
@@ -1527,9 +1537,9 @@ function cgCross(kind, value) {
   else if(kind==='cuenta'){_lbl='Cuenta '+value;_on=CG_XF.cuentas.indexOf(value)>=0;}
   else if(kind==='dow'){_lbl=CG_DIAS_L[value];_on=CG_XF.dow===value;}
   else if(kind==='tipo'){_lbl=value==='gastos'?'Solo gastos':'Solo ingresos';_on=CG_XF.tipo===value;}
-  else if(kind==='ano'){var _ys=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys.push(+c.value);});_lbl=_ys.length===1?('Solo '+value):'Años (todos)';_on=_ys.length===1;}
+  else if(kind==='ano'){_lbl=CG_YEAR===value?('Solo '+value):'Años (todos)';_on=CG_YEAR===value;}
   else if(kind==='mes'){var _ms=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms.push(+c.value);});_lbl=MN[value-1];_on=_ms.length===1&&_ms[0]===value;}
-  else if(kind==='periodo'){var _ys2=[],_ms2=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys2.push(+c.value);});document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=_ys2.length===1&&_ys2[0]===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
+  else if(kind==='periodo'){var _ms2=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=CG_YEAR===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
   if(_lbl)cgToast(_on?('Filtro: '+_lbl+' (clic otra vez para quitar)'):('Filtro quitado: '+_lbl));
   applyFilters();
 }
@@ -1543,8 +1553,7 @@ function cgEsc(s) {
 function cgChipsRender() {
   var box = document.getElementById('cgChips');
   var f = getF(), chips = [];
-  var _allBtn = document.getElementById('yrAllBtn');
-  if (_allBtn) _allBtn.classList.toggle('on', !ST.years || f.years.length >= ST.years.length);
+  cgSyncYearBtns();
   if (!box) return;
   if (f.years.length > 0 && ST.years && f.years.length < ST.years.length) {
     chips.push({ label: 'Años: ' + f.years.join(', '), actKind: 'years' });
@@ -1585,7 +1594,7 @@ document.addEventListener('click', function (e) {
   if (chip) cgChipAction(chip.getAttribute('data-cg-act'), chip.getAttribute('data-cg-val'));
 });
 function cgChipClear(kind) {
-  if (kind === 'years') { document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = true; }); cgToast('Filtro quitado: Años (todos)'); }
+  if (kind === 'years') { CG_YEAR=null; cgSyncYearBtns(); cgToast('Años: Todos'); }
   if (kind === 'months') { document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; }); updateMonthBtnLabel(); cgToast('Filtro quitado: Meses (todos)'); }
   applyFilters();
 }
@@ -1601,7 +1610,7 @@ function cgDrillXF(kind, value) {
   rows.sort(function (a, b) { return b.fecha > a.fecha ? 1 : -1; });
   openDrill(title, rows);
 }
-/* v41: clic en gráfica/tabla = SOLO detalle (principales movimientos de lo
+/* v42: clic en gráfica/tabla = SOLO detalle (principales movimientos de lo
    clicado), respetando los filtros globales activos de la barra superior.
    Nunca agrega filtro ni chip: eso solo lo hace la barra superior. */
 function cgCrossDrill(kind, value, opts) {
@@ -1689,8 +1698,7 @@ function cgInitFilterBar() {
 }
 
 function getF() {
-  var yrs = [];
-  document.querySelectorAll('.yr-chk:checked').forEach(function (c) { yrs.push(+c.value); });
+  var yrs = cgSelectedYears();
   var mos = [];
   document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos.push(+c.value); });
   if (mos.length === 12) mos = [];
@@ -1714,7 +1722,7 @@ filtRaw = function (raw, f) {
 };
 
 function resetF() {
-  document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = true; });
+  CG_YEAR=null; cgSyncYearBtns();
   document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; });
   updateMonthBtnLabel();
   cgClearXF();
@@ -1814,8 +1822,7 @@ function getSinceDate() {
    localStorage y se restauran al cargar, para no re-filtrar cada vez. */
 function saveDashFilters() {
   try {
-    var yrs = [], mos = [];
-    document.querySelectorAll('.yr-chk:checked').forEach(function (c) { yrs.push(+c.value); });
+    var yrs = cgSelectedYears(), mos = [];
     document.querySelectorAll('.ms-chk:checked').forEach(function (c) { mos.push(+c.value); });
     localStorage.setItem(CG_DASH_FILTERS_KEY, JSON.stringify({ years: yrs, months: mos, xf: CG_XF }));
   } catch (e) {}
@@ -2133,10 +2140,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v41</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v42</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v41 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v42 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters();
@@ -2240,7 +2247,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v41 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v42 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -2872,8 +2879,8 @@ ensureAnualTab();
   navigator.serviceWorker.addEventListener('controllerchange',function(){
     if(!hadController)return; /* primera instalación: no recargar */
     try{
-      if(sessionStorage.getItem('cg_sw_reloaded_v41'))return;
-      sessionStorage.setItem('cg_sw_reloaded_v41','1');
+      if(sessionStorage.getItem('cg_sw_reloaded_v42'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v42','1');
     }catch(e){}
     if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
     setTimeout(function(){location.reload();},700);
