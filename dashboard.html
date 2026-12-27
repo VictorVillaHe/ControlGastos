@@ -42,7 +42,8 @@ input[type="date"]:focus,select:focus{outline:none;border-color:var(--cg-accent)
 .btn-d{background:var(--cg-surface-2);color:var(--cg-text);border:1px solid var(--cg-border)}
 .btn-d:hover{border-color:var(--cg-expense);color:var(--cg-expense)}
 .year-checks{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
-.yr-chk{display:none}.yr-lbl{padding:5px 11px;border-radius:8px;font-size:.78rem;font-weight:600;cursor:pointer;border:1px solid var(--cg-border);color:var(--cg-muted);background:var(--cg-surface);user-select:none;transition:all .15s}
+.yr-chk{display:none}.yr-lbl{padding:7px 13px;min-height:32px;display:inline-flex;align-items:center;border-radius:8px;font-size:.78rem;font-weight:600;cursor:pointer;border:1px solid var(--cg-border);color:var(--cg-muted);background:var(--cg-surface);user-select:none;transition:all .15s}
+.yr-all{background:transparent;border-style:dashed}
 .yr-chk:checked+.yr-lbl{background:var(--cg-accent-soft);color:var(--cg-accent-hover);border-color:var(--cg-accent)}
 .ms-wrap{position:relative;display:inline-block}
 .ms-btn{background:var(--cg-surface);color:var(--cg-text);border:1px solid var(--cg-border);padding:6px 11px;border-radius:8px;font-size:.78rem;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-width:110px;justify-content:space-between}
@@ -158,8 +159,9 @@ tr:hover td{background:var(--cg-surface-2)}
 .cg-list label:hover{background:var(--cg-surface-2)}
 .cg-list .cg-cnt{margin-left:auto;color:var(--cg-muted);font-size:.68rem}
 #cgChips{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
-.cg-chip{display:inline-flex;align-items:center;gap:5px;background:var(--cg-accent-soft);color:var(--cg-accent-hover);border:1px solid var(--cg-accent);border-radius:14px;padding:3px 6px 3px 11px;font-size:.74rem;font-weight:600}
-.cg-chip button{background:none;border:none;color:inherit;cursor:pointer;font-size:.8rem;padding:1px 4px;border-radius:50%}
+.cg-chip{display:inline-flex;align-items:center;gap:4px;background:var(--cg-accent-soft);color:var(--cg-accent-hover);border:1px solid var(--cg-accent);border-radius:16px;padding:2px 4px 2px 12px;font-size:.78rem;font-weight:600;cursor:pointer;min-height:32px}
+.cg-chip:hover{filter:brightness(1.25)}
+.cg-chip button{background:rgba(255,255,255,.10);border:none;color:inherit;cursor:pointer;font-size:1rem;font-weight:700;width:28px;height:28px;min-width:28px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;line-height:1}
 .cg-chip button:hover{background:rgba(255,255,255,.14)}
 .cg-fhint{font-size:.68rem;color:var(--cg-muted);font-style:italic}
 .cg-empty{margin:10px 20px 0;padding:12px 16px;border-radius:10px;background:rgba(239,83,80,.10);border:1px solid rgba(239,83,80,.45);color:#ef9a9a;font-size:.84rem}
@@ -171,7 +173,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v36</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v38</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -197,7 +199,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="ms-wrap" id="cgAccWrap"><button type="button" class="ms-btn" id="cgAccBtn"><span id="cgAccLabel">Cuentas</span><span>&#9662;</span></button><div class="ms-panel cg-panel"><div class="ms-actions"><button type="button" id="cgAccAll">Todas</button><button type="button" id="cgAccNone">Limpiar</button></div><div class="cg-list" id="cgAccList"></div></div></div>
 <span id="cgChips"></span>
 <button type="button" class="btn btn-d" id="cgClearFilters">Limpiar filtros</button>
-<span class="cg-fhint">Clic en una barra, etiqueta o leyenda filtra todo el dashboard y abre sus principales movimientos; otro clic quita el filtro. A&ntilde;o: clic = solo ese a&ntilde;o (Shift+clic = varios).</span>
+<span class="cg-fhint">Clic en una gr&aacute;fica resalta la selecci&oacute;n dentro de esa gr&aacute;fica; otro clic lo quita. Los filtros globales est&aacute;n arriba. A&ntilde;o: clic = solo ese a&ntilde;o, otro clic o &laquo;Todos&raquo; = todos. Chip: clic en el chip o su &times; quita el filtro.</span>
 </div>
 <div class="cg-empty" id="cgEmpty" style="display:none">Sin movimientos con estos filtros. Quita un filtro (chip) o pulsa &laquo;Limpiar filtros&raquo; para ver todo.</div>
 <div class="stale-banner" id="staleBanner" style="display:none"></div>
@@ -264,7 +266,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v36</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v38</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
@@ -290,26 +292,112 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
-var CG_DASH_VERSION='v36';
+var CG_DASH_VERSION='v38';
 try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
 var _cgToastTimer=null;
 function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
+
+/* v38: clic en gráfica SOLO resalta dentro de esa gráfica (pedido de Victor:
+   sin filtrar todo el dashboard, sin chips, sin modal de movimientos).
+   Los filtros globales viven solo en la barra superior. */
+function cgHlClear(node){
+  if(!node)return;
+  node._cgSel=null;
+  if(!node.data)return;
+  var orig=node._cgOrig||[];
+  node.data.forEach(function(tr,i){
+    var o=orig[i]||{};
+    var upd={};
+    upd.opacity=(o.opacity!=null?o.opacity:1);
+    if(tr.type==='pie'){upd.pull=0;upd['marker.opacity']=1;}
+    else if(tr.type==='heatmap'){upd.opacity=1;}
+    else{upd['marker.opacity']=(o.markerOpacity!=null?o.markerOpacity:null);upd.selectedpoints=null;}
+    try{Plotly.restyle(node,upd,[i]);}catch(e){}
+  });
+  try{Plotly.relayout(node,{shapes:node._cgOrigShapes||[]});}catch(e){}
+}
+function cgHlApply(node,sel){
+  /* sel={curve,point} point=null => serie completa */
+  if(!node||sel==null)return;
+  var key=sel.curve+':'+(sel.point==null?'*':sel.point);
+  if(node._cgSel===key){cgHlClear(node);return;}
+  if(!node._cgOrig&&node.data){
+    node._cgOrig=node.data.map(function(tr){return{opacity:tr.opacity,markerOpacity:tr.marker?tr.marker.opacity:null};});
+    node._cgOrigShapes=(node.layout&&node.layout.shapes)?node.layout.shapes.slice():[];
+  }
+  node._cgSel=key;
+  if(!node.data)return;
+  var multi=node.data.length>1;
+  node.data.forEach(function(tr,i){
+    var upd={};
+    if(tr.type==='pie'){
+      var n=(tr.labels||[]).length;
+      if(i===sel.curve&&sel.point!=null){
+        upd.pull=Array.from({length:n},function(_,j){return j===sel.point?0.09:0;});
+        upd['marker.opacity']=Array.from({length:n},function(_,j){return j===sel.point?1:0.25;});
+        upd.opacity=1;
+      }else{upd.pull=0;upd['marker.opacity']=0.25;upd.opacity=0.6;}
+    }else if(tr.type==='heatmap'){
+      upd.opacity=(i===sel.curve?1:0.35);
+    }else if(multi||sel.point==null){
+      upd.opacity=(i===sel.curve?1:0.16);
+      upd['marker.opacity']=null;upd.selectedpoints=null;
+    }else{
+      var m=((tr.y&&tr.y.length)||(tr.x&&tr.x.length)||0);
+      upd.opacity=1;
+      upd['marker.opacity']=Array.from({length:m},function(_,j){return j===sel.point?1:0.18;});
+    }
+    Object.keys(upd).forEach(function(k){if(Array.isArray(upd[k]))upd[k]=[upd[k]];});
+    try{Plotly.restyle(node,upd,[i]);}catch(e){}
+  });
+  /* heatmap: recuadro en la celda */
+  var tr0=node.data[sel.curve];
+  if(tr0&&tr0.type==='heatmap'&&sel.point!=null&&sel.yi!=null){
+    try{Plotly.relayout(node,{shapes:(node._cgOrigShapes||[]).concat([{type:'rect',xref:'x',yref:'y',x0:sel.point-0.5,x1:sel.point+0.5,y0:sel.yi-0.5,y1:sel.yi+0.5,line:{color:'#fff',width:3},fillcolor:'rgba(255,255,255,0)'}])});}catch(e){}
+  }else{
+    try{Plotly.relayout(node,{shapes:node._cgOrigShapes||[]});}catch(e){}
+  }
+}
+function cgHlFromPoint(node,pt){
+  if(!pt)return null;
+  var curve=pt.curveNumber!=null?pt.curveNumber:0;
+  var tr=node.data&&node.data[curve];
+  var point=pt.pointNumber!=null?pt.pointNumber:(pt.pointIndex!=null?pt.pointIndex:null);
+  if(tr&&tr.type==='pie'&&pt.label&&tr.labels)point=tr.labels.indexOf(pt.label);
+  var sel={curve:curve,point:((node.data||[]).length>1&&(!tr||tr.type!=='pie'))?null:point};
+  if(tr&&tr.type==='heatmap'&&Array.isArray(point)){sel.yi=point[0];sel.point=point[1];}
+  return sel;
+}
+function cgHlFromTick(node,text){
+  if(!node.data)return null;
+  for(var i=0;i<node.data.length;i++){
+    var tr=node.data[i];
+    if(tr.name===text)return{curve:i,point:null};
+    if(tr.labels){var li=tr.labels.indexOf(text);if(li>=0)return{curve:i,point:li};}
+    var arr=(tr.orientation==='h'?tr.y:tr.x)||[];
+    var idx=-1;for(var j=0;j<arr.length;j++){if(String(arr[j])===text){idx=j;break;}}
+    if(idx>=0)return{curve:i,point:node.data.length>1?null:idx};
+  }
+  return null;
+}
 function cgPlot(el,data,layout,config,handlers){
   var node=(typeof el==='string')?document.getElementById(el):el;
   if(!cgPlotlyOK()){cgPlotlyOffline(el);return{then:function(){return this;}};}
   var gen=node?(node._cgGen=(node._cgGen||0)+1):0;
+  if(node){node._cgSel=null;node._cgOrig=null;node._cgOrigShapes=null;}
   /* v36 un solo clic: dragmode zoom se comía el clic si el mouse se movía
      unos píxeles al clicar (parecía que hacía falta doble clic). Sin
      modebar el zoom era accidental; se apaga en TODAS las gráficas. */
   layout=Object.assign({},layout,{dragmode:false,clickmode:'event'});
   config=Object.assign({},config,{doubleClick:false,scrollZoom:false});
   var pr=Plotly.newPlot(el,data,layout,config);
-  if(handlers&&node&&pr&&pr.then){
+  var _isGauge=data&&data[0]&&data[0].type==='indicator';
+  if(node&&pr&&pr.then){
     pr.then(function(){
       if(node._cgGen!==gen)return; /* render viejo: no enlazar */
       if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
-      if(handlers.click&&node.on)node.on('plotly_click',handlers.click);
-      if(handlers.legend&&node.on){
+      if(node.on)node.on('plotly_click',function(ev){if(_isGauge){if(handlers&&handlers.click)handlers.click(ev);return;}var pt=ev.points&&ev.points[0];cgHlApply(node,cgHlFromPoint(node,pt));});
+      if(node.on){
         node.on('plotly_legendclick',function(ev){
           /* v36: en pie Plotly manda ev.label y ev.data sin labels/name;
              normalizar para que TODOS los handlers de leyenda funcionen. */
@@ -319,13 +407,16 @@ function cgPlot(el,data,layout,config,handlers){
             if(ev.data&&!ev.data.labels&&tr&&tr.labels)ev.data.labels=tr.labels;
             if(ev.data&&!ev.data.name&&(ev.label||(tr&&tr.name)))ev.data.name=ev.label||tr.name;
           }catch(e){}
-          handlers.legend(ev);return false;});
+          var _tr=node.data&&node.data[ev.curveNumber];
+          if(_tr&&_tr.type==='pie'){var _li=_tr.labels?(_tr.labels.indexOf(ev.label)):ev.curveNumber;cgHlApply(node,{curve:ev.curveNumber,point:_li>=0?_li:ev.curveNumber});}
+          else cgHlApply(node,{curve:ev.curveNumber,point:null});
+          return false;});
         node.on('plotly_legenddoubleclick',function(){return false;});
       }
-      if(handlers.tick&&node.querySelectorAll){
+      if(node.querySelectorAll){
         node.querySelectorAll('.xtick text,.ytick text').forEach(function(t){
           t.style.cursor='pointer';
-          t.addEventListener('click',function(){handlers.tick((t.textContent||'').trim());});
+          t.addEventListener('click',function(){cgHlApply(node,cgHlFromTick(node,(t.textContent||'').trim()));});
         });
       }
     });
@@ -1264,6 +1355,11 @@ function initF(preserveState) {
       c.appendChild(ch);
       c.appendChild(lb);
     });
+    var allBtn = document.createElement('button');
+    allBtn.type = 'button'; allBtn.id = 'yrAllBtn'; allBtn.className = 'yr-lbl yr-all';
+    allBtn.textContent = 'Todos'; allBtn.title = 'Quitar filtro de años: ver todos';
+    allBtn.addEventListener('click', function () { cgYearsAll(); });
+    c.appendChild(allBtn);
   }
   var grid = document.getElementById('msGrid');
   if (grid) {
@@ -1411,7 +1507,7 @@ function cgCross(kind, value) {
   else if(kind==='cuenta'){_lbl='Cuenta '+value;_on=CG_XF.cuentas.indexOf(value)>=0;}
   else if(kind==='dow'){_lbl=CG_DIAS_L[value];_on=CG_XF.dow===value;}
   else if(kind==='tipo'){_lbl=value==='gastos'?'Solo gastos':'Solo ingresos';_on=CG_XF.tipo===value;}
-  else if(kind==='ano'){var _ys=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys.push(+c.value);});_lbl='Año '+value;_on=_ys.length===1&&_ys[0]===value;}
+  else if(kind==='ano'){var _ys=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys.push(+c.value);});_lbl=_ys.length===1?('Solo '+value):'Años (todos)';_on=_ys.length===1;}
   else if(kind==='mes'){var _ms=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms.push(+c.value);});_lbl=MN[value-1];_on=_ms.length===1&&_ms[0]===value;}
   else if(kind==='periodo'){var _ys2=[],_ms2=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys2.push(+c.value);});document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=_ys2.length===1&&_ys2[0]===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
   if(_lbl)cgToast(_on?('Filtro: '+_lbl+' (clic otra vez para quitar)'):('Filtro quitado: '+_lbl));
@@ -1429,34 +1525,49 @@ function cgChipsRender() {
   if (!box) return;
   var f = getF(), chips = [];
   if (f.years.length > 0 && ST.years && f.years.length < ST.years.length) {
-    chips.push({ label: 'Años: ' + f.years.join(', '), act: "cgChipClear('years')" });
+    chips.push({ label: 'Años: ' + f.years.join(', '), actKind: 'years' });
   }
   if (f.months && f.months.length > 0) {
-    chips.push({ label: 'Meses: ' + f.months.map(function (m) { return MN[m - 1]; }).join(', '), act: "cgChipClear('months')" });
+    chips.push({ label: 'Meses: ' + f.months.map(function (m) { return MN[m - 1]; }).join(', '), actKind: 'months' });
   }
   if (CG_XF.tipo !== 'ambos') {
-    chips.push({ label: CG_XF.tipo === 'gastos' ? 'Solo gastos' : 'Solo ingresos', act: "cgCross('tipo','" + CG_XF.tipo + "')" });
+    chips.push({ label: CG_XF.tipo === 'gastos' ? 'Solo gastos' : 'Solo ingresos', actKind: 'tipo', actVal: CG_XF.tipo });
   }
   CG_XF.cats.forEach(function (c) {
-    chips.push({ label: 'Categoría: ' + c, act: 'cgCross(\'cat\',' + JSON.stringify(c) + ')', drill: 'cgDrillXF(\'cat\',' + JSON.stringify(c) + ')' });
+    chips.push({ label: 'Categoría: ' + c, actKind: 'cat', actVal: c, drillKind: 'cat' });
   });
   CG_XF.cuentas.forEach(function (c) {
-    chips.push({ label: 'Cuenta: ' + c, act: 'cgCross(\'cuenta\',' + JSON.stringify(c) + ')', drill: 'cgDrillXF(\'cuenta\',' + JSON.stringify(c) + ')' });
+    chips.push({ label: 'Cuenta: ' + c, actKind: 'cuenta', actVal: c, drillKind: 'cuenta' });
   });
   if (CG_XF.dow !== null) {
-    chips.push({ label: CG_DIAS_L[CG_XF.dow], act: 'cgCross(\'dow\',' + CG_XF.dow + ')', drill: 'cgDrillXF(\'dow\',' + CG_XF.dow + ')' });
+    chips.push({ label: CG_DIAS_L[CG_XF.dow], actKind: 'dow', actVal: CG_XF.dow, drillKind: 'dow' });
   }
   box.innerHTML = chips.map(function (ch) {
-    return '<span class="cg-chip">' + cgEsc(ch.label) +
-      (ch.drill ? '<button type="button" title="Ver movimientos" onclick="' + ch.drill.replace(/"/g, '&quot;') + '">&#128065;</button>' : '') +
-      '<button type="button" title="Quitar filtro" onclick="' + ch.act.replace(/"/g, '&quot;') + '">&times;</button></span>';
+    return '<span class="cg-chip" data-cg-act="' + cgEsc(ch.actKind) + '" data-cg-val="' + cgEsc(ch.actVal == null ? '' : ch.actVal) + '" title="Clic para quitar este filtro">' + cgEsc(ch.label) +
+      (ch.drillKind ? '<button type="button" class="cg-chip-eye" title="Ver movimientos" data-cg-drill="' + cgEsc(ch.drillKind) + '" data-cg-val="' + cgEsc(ch.actVal == null ? '' : ch.actVal) + '">&#128065;</button>' : '') +
+      '<button type="button" class="cg-chip-x" title="Quitar filtro" aria-label="Quitar filtro ' + cgEsc(ch.label) + '">&times;</button></span>';
   }).join('');
 }
+/* v38: delegación única para chips. La × era de 15px: el movimiento natural
+   del mouse soltaba fuera del botón y el clic nunca se disparaba. Ahora todo
+   el chip quita el filtro y la × mide 28px. */
+function cgChipAction(kind, value) {
+  if (kind === 'years' || kind === 'months') { cgChipClear(kind); return; }
+  if (kind === 'dow') { cgCross('dow', +value); return; }
+  cgCross(kind, value);
+}
+document.addEventListener('click', function (e) {
+  var eye = e.target.closest ? e.target.closest('.cg-chip-eye') : null;
+  if (eye) { e.stopPropagation(); var dk = eye.getAttribute('data-cg-drill'); cgDrillXF(dk, dk === 'dow' ? +eye.getAttribute('data-cg-val') : eye.getAttribute('data-cg-val')); return; }
+  var chip = e.target.closest ? e.target.closest('.cg-chip[data-cg-act]') : null;
+  if (chip) cgChipAction(chip.getAttribute('data-cg-act'), chip.getAttribute('data-cg-val'));
+});
 function cgChipClear(kind) {
-  if (kind === 'years') document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = true; });
-  if (kind === 'months') { document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; }); updateMonthBtnLabel(); }
+  if (kind === 'years') { document.querySelectorAll('.yr-chk').forEach(function (c) { c.checked = true; }); cgToast('Filtro quitado: Años (todos)'); }
+  if (kind === 'months') { document.querySelectorAll('.ms-chk').forEach(function (c) { c.checked = false; }); updateMonthBtnLabel(); cgToast('Filtro quitado: Meses (todos)'); }
   applyFilters();
 }
+function cgYearsAll() { cgChipClear('years'); }
 /* Detalle (modal de siempre) con los movimientos detrás del filtro activo. */
 function cgDrillXF(kind, value) {
   var f = getF();
@@ -2009,10 +2120,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v36</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v38</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v36 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v38 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters();
@@ -2116,7 +2227,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v36 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v38 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -2748,8 +2859,8 @@ ensureAnualTab();
   navigator.serviceWorker.addEventListener('controllerchange',function(){
     if(!hadController)return; /* primera instalación: no recargar */
     try{
-      if(sessionStorage.getItem('cg_sw_reloaded_v36'))return;
-      sessionStorage.setItem('cg_sw_reloaded_v36','1');
+      if(sessionStorage.getItem('cg_sw_reloaded_v38'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v38','1');
     }catch(e){}
     if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
     setTimeout(function(){location.reload();},700);
