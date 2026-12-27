@@ -175,7 +175,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v43</span></h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v44</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -268,7 +268,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v43</div><div id="cgToast" role="status" aria-live="polite"></div>
+<div class="footer" id="footerTxt">Dashboard v44</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
@@ -326,7 +326,7 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
-var CG_DASH_VERSION='v43';
+var CG_DASH_VERSION='v44';
 try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
 var _cgToastTimer=null;
 function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
@@ -455,7 +455,7 @@ function cgPlot(el,data,layout,config,handlers){
        que los clics se perdían y parecía que hacían falta varios. */
     cgBindPlot(node,gen);
     if(pr&&pr.then)pr.then(function(){ if(node._cgGen===gen)cgBindPlot(node,gen); });
-    cgInstallPlotFallback(node);
+    cgInstallPlotPointer(node);
   }
   return pr;
 }
@@ -467,6 +467,7 @@ function cgBindPlot(node,gen){
   var handlers=node._cgHandlers, _isGauge=node._cgIsGauge;
   if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
   node.on('plotly_click',function(ev){
+    if(node._cgPointerAt&&Date.now()-node._cgPointerAt<900)return; /* v44: ya atendió pointerdown */
     node._cgLastPlotClick=Date.now();
     if(_isGauge){if(handlers&&handlers.click)handlers.click(ev);return;}
     var pt=ev.points&&ev.points[0];
@@ -475,6 +476,7 @@ function cgBindPlot(node,gen){
     if(!document.getElementById('drillModal').classList.contains('show'))cgGenericDrill(node,pt);
   });
   node.on('plotly_legendclick',function(ev){
+    if(node._cgPointerAt&&Date.now()-node._cgPointerAt<900)return false;
     node._cgLastPlotClick=Date.now();
     try{
       var tr=(node.data&&node.data[ev.curveNumber])||null;
@@ -496,72 +498,158 @@ function cgBindPlot(node,gen){
     node.querySelectorAll('.xtick text,.ytick text').forEach(function(t){
       if(t._cgTickBound)return; t._cgTickBound=true;
       t.style.cursor='pointer';
-      t.addEventListener('click',function(){node._cgLastPlotClick=Date.now();var _tx=(t.textContent||'').trim();var _sel=cgHlApply(node,cgHlFromTick(node,_tx));if(_sel&&handlers&&handlers.tick){try{handlers.tick(_tx);}catch(e){}}});
+      t.addEventListener('click',function(){if(node._cgPointerAt&&Date.now()-node._cgPointerAt<900)return;node._cgLastPlotClick=Date.now();var _tx=(t.textContent||'').trim();var _sel=cgHlApply(node,cgHlFromTick(node,_tx));if(_sel&&handlers&&handlers.tick){try{handlers.tick(_tx);}catch(e){}}});
     });
   }
 }
-/* v43 respaldo: si Plotly no disparó plotly_click (clic en el borde de la
-   barra, re-render en curso, handler aún no enlazado), el clic DOM sobre
-   una barra/rebanada/leyenda se traduce por geometría al mismo detalle.
-   Un solo listener por contenedor, instalado una vez. */
-function cgInstallPlotFallback(node){
-  if(node._cgFallback)return; node._cgFallback=true;
-  node.addEventListener('click',function(e){
-    var t0=Date.now();
-    setTimeout(function(){
-      if(node._cgLastPlotClick&&node._cgLastPlotClick>=t0-50)return; /* Plotly ya lo atendió */
-      if(document.getElementById('drillModal').classList.contains('show'))return;
-      var handlers=node._cgHandlers; if(!handlers||node._cgIsGauge)return;
-      /* leyenda */
-      var leg=e.target.closest?e.target.closest('.legendtoggle,.traces'):null;
-      if(leg){
-        var traces=node.querySelectorAll('.legend .traces');
-        var idx=-1; traces.forEach(function(tr,i){if(tr===leg||tr.contains(leg))idx=i;});
-        if(idx>=0&&node.data){
-          var tr=node.data[Math.min(idx,node.data.length-1)];
-          if(tr&&tr.type==='pie'&&tr.labels&&tr.labels[idx]!=null){
-            cgHlApply(node,{curve:0,point:idx});
-            if(handlers.legend){try{handlers.legend({curveNumber:idx,label:tr.labels[idx],data:{labels:tr.labels,name:tr.labels[idx]}});}catch(err){}}
-            if(!document.getElementById('drillModal').classList.contains('show'))cgCrossDrill('cat',tr.labels[idx]);
-          }else if(tr){
-            cgHlApply(node,{curve:idx,point:null});
-            if(handlers.legend){try{handlers.legend({curveNumber:idx,data:{name:tr.name}});}catch(err){}}
-            if(!document.getElementById('drillModal').classList.contains('show')&&tr.name)cgGenericDrill(node,{curveNumber:idx,label:tr.name});
-          }
-        }
-        return;
-      }
-      /* barra/rebanada/punto: buscar la forma bajo el clic o la más cercana en su eje */
-      var shapes=node.querySelectorAll('.barlayer path,.slice path,.points path,.scatterlayer path');
-      if(!shapes.length||!node.data)return;
-      var best=null,bestD=1e18;
-      shapes.forEach(function(sh){
-        var r=sh.getBoundingClientRect(); if(!r.width&&!r.height)return;
-        var dx=e.clientX<r.left?r.left-e.clientX:(e.clientX>r.right?e.clientX-r.right:0);
-        var dy=e.clientY<r.top?r.top-e.clientY:(e.clientY>r.bottom?e.clientY-r.bottom:0);
-        var d=dx*dx+dy*dy;
-        if(d<bestD){bestD=d;best={sh:sh,r:r};}
-      });
-      if(!best||bestD>30*30)return; /* clic lejos de todo: no inventar */
-      /* mapear la forma a curva/punto por orden en el DOM */
-      var all=[].slice.call(node.querySelectorAll('.barlayer path,.slice path'));
-      var gi=all.indexOf(best.sh);
-      var curve=0,point=gi,acc=0;
-      for(var i=0;i<node.data.length;i++){
-        var tr2=node.data[i];
-        var n=tr2.type==='pie'?(tr2.labels||[]).length:((tr2.orientation==='h'?tr2.y:tr2.x)||[]).length;
-        if(gi>=0&&gi<acc+n){curve=i;point=gi-acc;break;}
-        acc+=n;
-      }
-      var tr3=node.data[curve]; if(!tr3)return;
-      cgHlApply(node,{curve:curve,point:point});
-      var pt={curveNumber:curve,pointNumber:point,
-        x:tr3.x?tr3.x[point]:null,y:tr3.y?tr3.y[point]:null,
-        label:tr3.labels?tr3.labels[point]:null};
-      if(handlers.click){try{handlers.click({points:[pt]});}catch(err){}}
-      if(!document.getElementById('drillModal').classList.contains('show'))cgGenericDrill(node,pt);
-    },90);
+/* v44: detección PROPIA de clic, sin depender de plotly_click.
+   Diagnóstico: en Chromium sintético la barra abría a 1 clic, pero había
+   zonas muertas reales (etiquetas de eje X rotadas: 4 clics sin abrir;
+   área vacía en la misma fila de una barra horizontal: nunca abría) y
+   todo dependía de que el evento click sobreviviera al movimiento del
+   mouse/touchpad y al re-render. Ahora se actúa en pointerdown (mouse/
+   pluma) resolviendo el elemento por geometría SVG real: forma bajo el
+   punto o más cercana, fila/columna de la barra aunque se pique el área
+   vacía junto a ella, leyenda, etiquetas de eje y texto de valor.
+   En táctil se actúa al soltar con desplazamiento chico (scroll no
+   dispara). plotly_click queda solo como respaldo si no resolvimos
+   nada, con dedupe de 900 ms para no disparar doble. */
+function cgPlotShapes(node){
+  var out=[];
+  if(!node.data)return out;
+  var barGroups=node.querySelectorAll('.barlayer .trace');
+  barGroups.forEach(function(g,gi){
+    g.querySelectorAll('path').forEach(function(sh,pi){out.push({sh:sh,curve:gi,point:pi,kind:'bar'});});
   });
+  var slices=node.querySelectorAll('.pielayer .slice');
+  if(slices.length){
+    var pieCurves=[];node.data.forEach(function(tr,i){if(tr.type==='pie')pieCurves.push(i);});
+    var acc=0,ci=0;
+    slices.forEach(function(sl,si){
+      var tr=node.data[pieCurves[ci]||0];
+      var n=tr?(tr.labels||[]).length:0;
+      if(n&&si-acc>=n){acc+=n;ci++;}
+      var sh=sl.querySelector('path')||sl;
+      out.push({sh:sh,curve:pieCurves[ci]!=null?pieCurves[ci]:0,point:si-acc,kind:'pie'});
+    });
+  }
+  var scGroups=node.querySelectorAll('.scatterlayer .trace');
+  var scIdx=[];node.data.forEach(function(tr,i){if(tr.type==='scatter'||tr.type==='scattergl')scIdx.push(i);});
+  scGroups.forEach(function(g,gi){
+    g.querySelectorAll('.points path').forEach(function(sh,pi){
+      out.push({sh:sh,curve:scIdx[gi]!=null?scIdx[gi]:gi,point:pi,kind:'point'});
+    });
+  });
+  return out;
+}
+function cgResolvePlot(node,x,y,target){
+  var handlers=node._cgHandlers; if(!handlers)return null;
+  if(node._cgIsGauge)return{kind:'gauge'};
+  var el=target;
+  try{var fp=document.elementFromPoint(x,y); if(fp&&node.contains(fp))el=fp;}catch(e){}
+  if(el&&el.closest){
+    var leg=el.closest('.legend .traces');
+    if(leg){
+      var traces=node.querySelectorAll('.legend .traces'),idx=-1;
+      traces.forEach(function(tr,i){if(tr===leg||tr.contains(leg))idx=i;});
+      if(idx>=0)return{kind:'legend',index:idx};
+    }
+    var tick=el.closest('.xtick,.ytick');
+    if(tick){var tx=(tick.textContent||'').trim(); if(tx)return{kind:'tick',text:tx};}
+  }
+  var shapes=cgPlotShapes(node);
+  if(!shapes.length)return null;
+  var nodeR=node.getBoundingClientRect();
+  var best=null,bestScore=1e18;
+  shapes.forEach(function(it){
+    var r=it.sh.getBoundingClientRect(); if(!r.width&&!r.height)return;
+    var tr=node.data[it.curve]; if(!tr)return;
+    var dx=x<r.left?r.left-x:(x>r.right?x-r.right:0);
+    var dy=y<r.top?r.top-y:(y>r.bottom?y-r.bottom:0);
+    var score=null;
+    if(it.kind==='bar'&&tr.orientation==='h'){
+      /* misma fila de la barra, aunque se pique el vacío a su derecha */
+      if(y>=r.top-4&&y<=r.bottom+4&&x>=nodeR.left&&x<=nodeR.right)score=dy*10+Math.min(dx,200)*0.01;
+      else if(dx<=30&&dy<=30)score=1000+dx+dy;
+    }else if(it.kind==='bar'){
+      /* misma columna de la barra vertical, aunque se pique arriba de ella */
+      if(x>=r.left-4&&x<=r.right+4&&y>=nodeR.top&&y<=nodeR.bottom)score=dx*10+Math.min(dy,200)*0.01;
+      else if(dx<=30&&dy<=30)score=1000+dx+dy;
+    }else if(it.kind==='pie'){
+      if(dx<=45&&dy<=45)score=dx+dy;
+    }else{ /* punto de línea */
+      var cx=r.left+r.width/2,cy=r.top+r.height/2;
+      var d=Math.hypot(x-cx,y-cy);
+      if(d<=75)score=d;
+    }
+    if(score!=null&&score<bestScore){bestScore=score;best=it;}
+  });
+  if(!best)return null;
+  return{kind:'point',curve:best.curve,point:best.point};
+}
+function cgFirePlot(node,res){
+  if(!res)return false;
+  var handlers=node._cgHandlers; if(!handlers)return false;
+  node._cgPointerAt=Date.now();
+  window._cgSuppressBackdropUntil=Date.now()+2500;
+  if(res.kind==='gauge'){if(handlers.click){try{handlers.click({points:[]});}catch(e){}}return true;}
+  if(res.kind==='tick'){
+    var sel=cgHlApply(node,cgHlFromTick(node,res.text));
+    if(handlers.tick){try{handlers.tick(res.text);}catch(e){}}
+    if(!document.getElementById('drillModal').classList.contains('show')&&sel){
+      var tr0=node.data&&node.data[sel.curve];
+      if(tr0)cgGenericDrill(node,{curveNumber:sel.curve,pointNumber:sel.point,
+        x:tr0.x?tr0.x[sel.point]:null,y:tr0.y?tr0.y[sel.point]:null,
+        label:tr0.labels?tr0.labels[sel.point]:null});
+    }
+    return true;
+  }
+  if(res.kind==='legend'){
+    var idx=res.index; if(!node.data)return false;
+    var tr=node.data[Math.min(idx,node.data.length-1)]; if(!tr)return false;
+    if(tr.type==='pie'&&tr.labels&&tr.labels[idx]!=null){
+      cgHlApply(node,{curve:node.data.indexOf(tr),point:idx});
+      if(handlers.legend){try{handlers.legend({curveNumber:idx,label:tr.labels[idx],data:{labels:tr.labels,name:tr.labels[idx]}});}catch(e){}}
+      if(!document.getElementById('drillModal').classList.contains('show'))cgCrossDrill('cat',tr.labels[idx]);
+    }else{
+      cgHlApply(node,{curve:idx,point:null});
+      if(handlers.legend){try{handlers.legend({curveNumber:idx,data:tr});}catch(e){}}
+      if(!document.getElementById('drillModal').classList.contains('show')&&tr.name)cgGenericDrill(node,{curveNumber:idx,label:tr.name});
+    }
+    return true;
+  }
+  var tr3=node.data&&node.data[res.curve]; if(!tr3)return false;
+  cgHlApply(node,{curve:res.curve,point:res.point});
+  var pt={curveNumber:res.curve,pointNumber:res.point,pointIndex:res.point,data:tr3,
+    x:tr3.x?tr3.x[res.point]:null,y:tr3.y?tr3.y[res.point]:null,
+    label:tr3.labels?tr3.labels[res.point]:null,
+    customdata:tr3.customdata?tr3.customdata[res.point]:undefined};
+  if(handlers.click){try{handlers.click({points:[pt]});}catch(e){}}
+  if(!document.getElementById('drillModal').classList.contains('show'))cgGenericDrill(node,pt);
+  return true;
+}
+function cgInstallPlotPointer(node){
+  if(node._cgPointer)return; node._cgPointer=true;
+  node.addEventListener('pointerdown',function(e){
+    if(e.button!=null&&e.button!==0)return;
+    if(document.getElementById('drillModal').classList.contains('show'))return;
+    if(e.pointerType==='touch'){
+      node._cgTouch={x:e.clientX,y:e.clientY,t:Date.now(),target:e.target};
+      return;
+    }
+    /* mouse/pluma: actuar al PRESIONAR; el movimiento posterior del
+       mouse ya no puede perder el clic */
+    cgFirePlot(node,cgResolvePlot(node,e.clientX,e.clientY,e.target));
+  });
+  node.addEventListener('pointerup',function(e){
+    if(e.pointerType!=='touch'||!node._cgTouch)return;
+    var d=node._cgTouch; node._cgTouch=null;
+    if(Math.hypot(e.clientX-d.x,e.clientY-d.y)>24)return; /* fue scroll */
+    if(Date.now()-d.t>800)return;
+    if(document.getElementById('drillModal').classList.contains('show'))return;
+    cgFirePlot(node,cgResolvePlot(node,d.x,d.y,d.target));
+  });
+  node.addEventListener('pointercancel',function(){node._cgTouch=null;});
 }
 /* Detalle genérico desde un punto, cuando el handler propio no abrió modal. */
 function cgGenericDrill(node,pt){
@@ -597,7 +685,7 @@ function lr(ys){var n=ys.length;if(n<2)return{slope:0,predict:function(){return 
 function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.length>0&&f.years.indexOf(r.ano)<0)return false;if(f&&f.month&&r.mes!==f.month)return false;return true}).sort(function(a,b){return b.fecha>a.fecha?1:-1})}
 function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');window._cgDrillAt=Date.now();document.getElementById('drillModal').classList.add('show')}
 function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
-document.getElementById('drillModal').addEventListener('click',function(e){if(Date.now()-(window._cgDrillAt||0)<400)return;if(e.target===document.getElementById('drillModal'))closeDrill()});
+document.getElementById('drillModal').addEventListener('click',function(e){if(Date.now()-(window._cgDrillAt||0)<400)return;if(window._cgSuppressBackdropUntil&&Date.now()<window._cgSuppressBackdropUntil){window._cgSuppressBackdropUntil=0;return;}if(e.target===document.getElementById('drillModal'))closeDrill()});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrill();});
 
 
@@ -2274,10 +2362,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v43</span>';
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v44</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard v43 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v44 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters(); /* ya renderiza la pestaña activa; las demás al entrar */
@@ -2377,7 +2465,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard v43 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v44 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -3009,8 +3097,8 @@ ensureAnualTab();
   navigator.serviceWorker.addEventListener('controllerchange',function(){
     if(!hadController)return; /* primera instalación: no recargar */
     try{
-      if(sessionStorage.getItem('cg_sw_reloaded_v43'))return;
-      sessionStorage.setItem('cg_sw_reloaded_v43','1');
+      if(sessionStorage.getItem('cg_sw_reloaded_v44'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v44','1');
     }catch(e){}
     if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
     setTimeout(function(){location.reload();},700);
