@@ -100,8 +100,8 @@ tr:hover td{background:var(--cg-surface-2)}
 .tx-sec .tw{max-height:350px;border:none;border-radius:0}
 .tx-hdr{padding:8px 12px 6px;border-bottom:1px solid var(--cg-border);display:flex;align-items:center;gap:8px;font-size:.85rem;font-weight:700}
 .tx-badge{font-size:.68rem;padding:2px 9px;border-radius:10px;font-weight:700}
-.modal-bg{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.78);z-index:500;justify-content:center;align-items:center}
-.modal-bg.show{display:flex}
+.modal-bg{display:none;pointer-events:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,.78);z-index:500;justify-content:center;align-items:center}
+.modal-bg.show{display:flex;pointer-events:auto}
 .modal{background:var(--cg-surface);border:1px solid var(--cg-accent);border-radius:14px;padding:22px;max-width:850px;width:92%;max-height:85vh;overflow-y:auto}
 .modal h2{color:var(--cg-accent-hover);font-size:1.1rem;margin-bottom:4px}
 .modal .msub{color:var(--cg-muted);font-size:.78rem;margin-bottom:12px}
@@ -134,6 +134,11 @@ tr:hover td{background:var(--cg-surface-2)}
 .budget-bud{text-align:right;color:var(--cg-muted);font-size:.68rem}
 .budget-pct{text-align:center;font-weight:800;font-size:.72rem;border-radius:6px;padding:2px 4px}
 .budget-header{display:grid;grid-template-columns:120px 1fr 80px 80px 60px;gap:8px;padding:4px 0 8px;border-bottom:2px solid var(--cg-border);font-size:.65rem;color:var(--cg-accent-hover);text-transform:uppercase;font-weight:700}
+.cg-ver{display:inline-block;vertical-align:middle;margin-left:8px;padding:2px 9px;border-radius:10px;background:var(--cg-accent-soft);color:var(--cg-accent-hover);border:1px solid var(--cg-accent);font-size:.7rem;font-weight:700}
+#cgToast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(16px);z-index:9999;background:#222;color:#fff;border:1px solid var(--cg-accent);border-radius:10px;padding:10px 16px;font-size:.85rem;font-weight:600;box-shadow:0 6px 24px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;max-width:92vw;text-align:center}
+#cgToast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.js-plotly-plot .barlayer path,.js-plotly-plot .slice,.js-plotly-plot .legendtoggle,.js-plotly-plot .scatterlayer .points path,.js-plotly-plot .heatmaplayer rect,.js-plotly-plot .xtick text,.js-plotly-plot .ytick text{cursor:pointer!important}
+#gaugeScore .js-plotly-plot *,#paceChart .js-plotly-plot *{cursor:default!important}
 .footer{text-align:center;padding:12px;color:var(--cg-muted);font-size:.68rem;border-top:1px solid var(--cg-border-soft);margin-top:12px}
 .stale-banner{margin:10px 20px 0;padding:10px 14px;border-radius:10px;background:rgba(255,183,77,.14);border:1px solid rgba(255,183,77,.5);color:#ffb74d;font-size:.82rem;line-height:1.5}
 .tx-note{font-size:.68rem;color:var(--cg-muted);padding:6px 2px 0}
@@ -166,7 +171,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="landing" id="LS"><div class="lbox"><div style="font-size:3rem">&#128202;</div><h2>Dashboard ControlGastos</h2><p>Abre este tablero desde el bot&oacute;n <strong>&#128202; Dashboard</strong> en ControlGastos para cargar tus datos en vivo.</p><br><button type="button" id="btnLandingBack" class="btn btn-p" style="font-size:.9rem;padding:10px 22px">&larr; Volver a ControlGastos</button></div></div>
 <div class="main-app" id="MA">
 <div class="header">
-<h1>&#128202; <span>Dashboard</span> - Victor Villa</h1>
+<h1>&#128202; <span>Dashboard</span> - Victor Villa <span class="cg-ver" id="cgVerBadge">Dashboard v36</span></h1>
 <div class="filters">
 <label>A&ntilde;os:</label><div class="year-checks" id="yearChecks"></div>
 <label>Mes:</label>
@@ -259,7 +264,7 @@ tr:hover td{background:var(--cg-surface-2)}
 <div class="pat" id="pCards"></div>
 <div class="charts"><div class="cc"><h3>Patrimonio <small>click detalle</small></h3><div id="cPat"></div></div><div class="cc"><h3>Activos vs Pasivos</h3><div id="cAP"></div></div></div>
 </div></div>
-<div class="footer" id="footerTxt">Dashboard v4.2 Intelligence Edition</div>
+<div class="footer" id="footerTxt">Dashboard v36</div><div id="cgToast" role="status" aria-live="polite"></div>
 <script>
 let ST={monthly:[],catDetail:[],payDetail:[],incDetail:[],dowDetail:[],txAll:[],balances:[],summary:{},years:[],rawGastos:[],rawIngresos:[],rawAll:[]};
 /* v34: estado de filtros globales (se define temprano: hay renders de arranque que ya lo leen). */
@@ -285,10 +290,19 @@ function cgPlotlyOffline(el){
    Ahora: token de generación (solo el último render enlaza), se quitan
    listeners previos, leyenda = mismo filtro (sin ocultar la traza) y
    etiquetas de eje clicables. handlers={click,legend,tick}. */
+var CG_DASH_VERSION='v36';
+try{console.log('ControlGastos Dashboard '+CG_DASH_VERSION);}catch(e){}
+var _cgToastTimer=null;
+function cgToast(msg){var t=document.getElementById('cgToast');if(!t)return;t.textContent=msg;t.classList.add('show');clearTimeout(_cgToastTimer);_cgToastTimer=setTimeout(function(){t.classList.remove('show');},2600);}
 function cgPlot(el,data,layout,config,handlers){
   var node=(typeof el==='string')?document.getElementById(el):el;
   if(!cgPlotlyOK()){cgPlotlyOffline(el);return{then:function(){return this;}};}
   var gen=node?(node._cgGen=(node._cgGen||0)+1):0;
+  /* v36 un solo clic: dragmode zoom se comía el clic si el mouse se movía
+     unos píxeles al clicar (parecía que hacía falta doble clic). Sin
+     modebar el zoom era accidental; se apaga en TODAS las gráficas. */
+  layout=Object.assign({},layout,{dragmode:false,clickmode:'event'});
+  config=Object.assign({},config,{doubleClick:false,scrollZoom:false});
   var pr=Plotly.newPlot(el,data,layout,config);
   if(handlers&&node&&pr&&pr.then){
     pr.then(function(){
@@ -296,7 +310,16 @@ function cgPlot(el,data,layout,config,handlers){
       if(node.removeAllListeners){try{node.removeAllListeners('plotly_click');node.removeAllListeners('plotly_legendclick');node.removeAllListeners('plotly_legenddoubleclick');}catch(e){}}
       if(handlers.click&&node.on)node.on('plotly_click',handlers.click);
       if(handlers.legend&&node.on){
-        node.on('plotly_legendclick',function(ev){handlers.legend(ev);return false;});
+        node.on('plotly_legendclick',function(ev){
+          /* v36: en pie Plotly manda ev.label y ev.data sin labels/name;
+             normalizar para que TODOS los handlers de leyenda funcionen. */
+          try{
+            var tr=(node.data&&node.data[ev.curveNumber])||null;
+            if(!ev.label&&tr&&tr.labels)ev.label=tr.labels[ev.expandedIndex!=null?ev.expandedIndex:ev.curveNumber];
+            if(ev.data&&!ev.data.labels&&tr&&tr.labels)ev.data.labels=tr.labels;
+            if(ev.data&&!ev.data.name&&(ev.label||(tr&&tr.name)))ev.data.name=ev.label||tr.name;
+          }catch(e){}
+          handlers.legend(ev);return false;});
         node.on('plotly_legenddoubleclick',function(){return false;});
       }
       if(handlers.tick&&node.querySelectorAll){
@@ -328,11 +351,12 @@ function filtRaw(raw,f){return raw.filter(function(r){if(f&&f.years&&f.years.len
 function openDrill(title,rows){rows=(rows||[]).slice().sort(function(a,b){return b.importe-a.importe});var tot=rows.reduce(function(s,r){return s+r.importe},0);var avg=rows.length?tot/rows.length:0;var mx=0;rows.forEach(function(r){if(r.importe>mx)mx=r.importe});var sa={};rows.forEach(function(r){var k=r.sub||r.desc||r.categoria||'--';sa[k]=(sa[k]||0)+r.importe});var ts=Object.keys(sa).map(function(k){return[k,sa[k]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,5);document.getElementById('drillTitle').textContent=title;document.getElementById('drillSub').textContent='Principales movimientos (mayor a menor) - '+rows.length+' tx - Total: '+fmt(tot);var cards=[{l:'Total',v:fmt(tot)},{l:'#Tx',v:rows.length},{l:'Prom',v:fmt(avg)},{l:'Max',v:fmt(mx)}];ts.forEach(function(t){cards.push({l:t[0].substring(0,20),v:fmt(t[1])})});document.getElementById('drillSum').innerHTML=cards.map(function(x){return '<div class="dc"><div class="dl">'+x.l+'</div><div class="dv">'+x.v+'</div></div>'}).join('');document.getElementById('drillTH').innerHTML='<tr><th>Fecha</th><th>Categoria</th><th>Sub</th><th>Descripcion</th><th>Importe</th><th>Cuenta</th></tr>';document.getElementById('drillTB').innerHTML=rows.slice(0,150).map(function(r){var col=(r.tipo==='Ingreso'||r.tipo==='Dinero ingresado')?'#42a5f5':'#ef5350';return '<tr><td>'+r.fecha+'</td><td>'+(r.categoria||'--')+'</td><td>'+(r.sub||'--')+'</td><td>'+(r.desc||'--')+'</td><td style="color:'+col+';font-weight:600">'+fmt(r.importe)+'</td><td>'+r.cuenta+'</td></tr>'}).join('');document.getElementById('drillModal').classList.add('show')}
 function closeDrill(){document.getElementById('drillModal').classList.remove('show')}
 document.getElementById('drillModal').addEventListener('click',function(e){if(e.target===document.getElementById('drillModal'))closeDrill()});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeDrill();});
 
 
 function rKPIs(m){var tI=0,tG=0;m.forEach(function(d){tI+=d.Ingresos;tG+=d.Gastos});var tA=tI-tG,ta=tI>0?(tA/tI*100):0,n=m.length||1,pG=tG/n;document.getElementById('kC').innerHTML=[{i:'&#128176;',l:'Ingresos',v:fmt(tI),c:'g'},{i:'&#128184;',l:'Gastos',v:fmt(tG),c:'r'},{i:'&#127974;',l:'Ahorro',v:fmt(tA),c:'b'},{i:'&#128200;',l:'Tasa',v:ta.toFixed(1)+'%',c:'y'},{i:'&#128202;',l:'Gasto/Mes',v:fmt(pG),c:'p'},{i:'&#128181;',l:'Disponible',v:fmt(cgSummaryFiltered().disponible||0),c:'cy'}].map(function(x){return '<div class="kpi '+x.c+'"><div class="ic">'+x.i+'</div><div class="lb">'+x.l+'</div><div class="vl">'+x.v+'</div></div>'}).join('')}
 
-function rTrend(f){var all=ST.monthly.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var disp=(f.years.length<ST.years.length||f.month)?fl(ST.monthly,f).sort(function(a,b){return a.Periodo>b.Periodo?1:-1}):all;var xL=disp.map(function(d){return mL(d.Periodo)});var tr=[{x:xL,y:disp.map(function(d){return d.Ingresos}),name:'Ingresos',type:'scatter',mode:'lines+markers',line:{color:'#42a5f5',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(66,165,245,.10)'},{x:xL,y:disp.map(function(d){return d.Gastos}),name:'Gastos',type:'scatter',mode:'lines+markers',line:{color:'#ef5350',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(239,83,80,.10)'}];if(f.years.length===ST.years.length&&!f.month&&all.length>=6){var l6=all.slice(-6);var rG=lr(l6.map(function(d){return d.Gastos})),rI=lr(l6.map(function(d){return d.Ingresos}));var lP=all[all.length-1];var pP=[mL(lP.Periodo)],pG=[lP.Gastos],pI=[lP.Ingresos];for(var i=1;i<=6;i++){var nm=lP.Mes+i,ny=lP.Ano;while(nm>12){nm-=12;ny++}pP.push(MN[nm-1]+'-'+(ny+'').slice(2));pG.push(Math.max(0,rG.predict(5+i)));pI.push(Math.max(0,rI.predict(5+i)))}tr.push({x:pP,y:pI,name:'Proy.Ing',type:'scatter',mode:'lines',line:{color:'#42a5f5',width:2,dash:'dot'}},{x:pP,y:pG,name:'Proy.Gas',type:'scatter',mode:'lines',line:{color:'#ef5350',width:2,dash:'dot'}})}cgPlot('cTrend',tr,Object.assign({},LB,{height:340,legend:{x:0,y:1.15,orientation:'h'},xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true}}),{responsive:true,displayModeBar:false})}
+function rTrend(f){var all=ST.monthly.slice().sort(function(a,b){return a.Periodo>b.Periodo?1:-1});var disp=(f.years.length<ST.years.length||f.month)?fl(ST.monthly,f).sort(function(a,b){return a.Periodo>b.Periodo?1:-1}):all;var xL=disp.map(function(d){return mL(d.Periodo)});var tr=[{x:xL,y:disp.map(function(d){return d.Ingresos}),name:'Ingresos',type:'scatter',mode:'lines+markers',line:{color:'#42a5f5',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(66,165,245,.10)'},{x:xL,y:disp.map(function(d){return d.Gastos}),name:'Gastos',type:'scatter',mode:'lines+markers',line:{color:'#ef5350',width:3},marker:{size:5},fill:'tozeroy',fillcolor:'rgba(239,83,80,.10)'}];if(f.years.length===ST.years.length&&!f.month&&all.length>=6){var l6=all.slice(-6);var rG=lr(l6.map(function(d){return d.Gastos})),rI=lr(l6.map(function(d){return d.Ingresos}));var lP=all[all.length-1];var pP=[mL(lP.Periodo)],pG=[lP.Gastos],pI=[lP.Ingresos];for(var i=1;i<=6;i++){var nm=lP.Mes+i,ny=lP.Ano;while(nm>12){nm-=12;ny++}pP.push(MN[nm-1]+'-'+(ny+'').slice(2));pG.push(Math.max(0,rG.predict(5+i)));pI.push(Math.max(0,rI.predict(5+i)))}tr.push({x:pP,y:pI,name:'Proy.Ing',type:'scatter',mode:'lines',line:{color:'#42a5f5',width:2,dash:'dot'}},{x:pP,y:pG,name:'Proy.Gas',type:'scatter',mode:'lines',line:{color:'#ef5350',width:2,dash:'dot'}})}cgPlot('cTrend',tr,Object.assign({},LB,{height:340,legend:{x:0,y:1.15,orientation:'h'},xaxis:{gridcolor:'#2a2a2a',tickangle:-45,tickfont:{size:9},type:'category'},yaxis:{gridcolor:'#2a2a2a',tickprefix:'$',separatethousands:true}}),{responsive:true,displayModeBar:false},{click:function(ev){var pp=cgPeriodoDeEtiqueta(ev.points[0].x);if(pp)cgCrossDrill('periodo',pp)},legend:function(ev){if(ev.data.name==='Ingresos')cgCrossDrill('tipo','ingresos');else if(ev.data.name==='Gastos')cgCrossDrill('tipo','gastos')},tick:function(t){var pp=cgPeriodoDeEtiqueta(t);if(pp)cgCrossDrill('periodo',pp)}})}
 
 function rPie(c){var a={};c.forEach(function(d){a[d.Cat]=(a[d.Cat]||0)+d.Importe});var s=Object.keys(a).map(function(k){return[k,a[k]]}).sort(function(x,y){return y[1]-x[1]}).slice(0,10);var el=document.getElementById('cPie');cgPurge(el);cgPlot(el,[{labels:s.map(function(d){return d[0]}),values:s.map(function(d){return d[1]}),type:'pie',hole:.45,marker:{colors:CL},textinfo:'percent',textfont:{color:'#fff',size:10},hovertemplate:'%{label}<br>%{value:$,.0f}<br>%{percent}<extra></extra>'}],Object.assign({},LB,{height:340,showlegend:true,legend:{font:{size:9},x:1,y:.5}}),{responsive:true,displayModeBar:false},{click:function(d){cgCrossDrill('cat',d.points[0].label)},legend:function(ev){var lb=ev.data.labels&&ev.data.labels[ev.curveNumber];if(lb)cgCrossDrill('cat',lb)}})}
 
@@ -368,7 +392,7 @@ var consistency=m.filter(function(d){return d.TasaAhorro>20}).length/m.length*10
 var score=Math.round(s1*0.35+s2*0.25+s3*0.15+consistency*0.25);
 var sCol=score>=80?'#42a5f5':score>=60?'#FFEAA7':'#ef5350';
 var sLbl=score>=80?'Excelente':score>=60?'Buena':'Necesita atencion';
-cgPlot('gaugeScore',[{type:'indicator',mode:'gauge+number',value:score,gauge:{axis:{range:[0,100],tickcolor:'#555'},bar:{color:sCol},steps:[{range:[0,40],color:'#FF6B6B22'},{range:[40,70],color:'#FFEAA722'},{range:[70,100],color:'#4ECDC422'}]},number:{font:{color:sCol,size:34},suffix:'/100'},title:{text:sLbl,font:{color:sCol,size:13}}}],{paper_bgcolor:'transparent',font:{color:'#ccc'},height:190,margin:{t:35,b:0,l:25,r:25}},{responsive:true,displayModeBar:false});
+cgPlot('gaugeScore',[{type:'indicator',mode:'gauge+number',value:score,gauge:{axis:{range:[0,100],tickcolor:'#555'},bar:{color:sCol},steps:[{range:[0,40],color:'#FF6B6B22'},{range:[40,70],color:'#FFEAA722'},{range:[70,100],color:'#4ECDC422'}]},number:{font:{color:sCol,size:34},suffix:'/100'},title:{text:sLbl,font:{color:sCol,size:13}}}],{paper_bgcolor:'transparent',font:{color:'#ccc'},height:190,margin:{t:35,b:0,l:25,r:25}},{responsive:true,displayModeBar:false},{click:function(){cgToast('Indicador de salud financiera: no filtra (usa las gráficas de barras/categorías)');}});
 document.getElementById('scoreDetails').innerHTML=[{l:'Ahorro',v:savRate.toFixed(1)+'%',s:s1.toFixed(0)},{l:'Deuda',v:debtRatio.toFixed(1)+'%',s:s2.toFixed(0)},{l:'Diversif.',v:nAccts+' inst.',s:s3.toFixed(0)},{l:'Consist.',v:consistency.toFixed(0)+'%',s:consistency.toFixed(0)}].map(function(x){var c=parseInt(x.s)>=70?'#42a5f5':'#ef5350';return '<div style="display:flex;justify-content:space-between;padding:3px 0;font-size:.72rem;border-bottom:1px solid #2a2a2a"><span style="color:#aaa">'+x.l+'</span><span style="color:'+c+';font-weight:700">'+x.v+' ('+x.s+')</span></div>'}).join('');
 // KPIs
 var anomCount=findAnomalies(g).length;
@@ -1381,6 +1405,16 @@ function cgCross(kind, value) {
     updateMonthBtnLabel();
   }
   cgSyncFilterBarUI();
+  /* v36: feedback visible inmediato, nunca parezca que no pasó nada. */
+  var _lbl='',_on=true;
+  if(kind==='cat'){_lbl='Categoría '+value;_on=CG_XF.cats.indexOf(value)>=0;}
+  else if(kind==='cuenta'){_lbl='Cuenta '+value;_on=CG_XF.cuentas.indexOf(value)>=0;}
+  else if(kind==='dow'){_lbl=CG_DIAS_L[value];_on=CG_XF.dow===value;}
+  else if(kind==='tipo'){_lbl=value==='gastos'?'Solo gastos':'Solo ingresos';_on=CG_XF.tipo===value;}
+  else if(kind==='ano'){var _ys=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys.push(+c.value);});_lbl='Año '+value;_on=_ys.length===1&&_ys[0]===value;}
+  else if(kind==='mes'){var _ms=[];document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms.push(+c.value);});_lbl=MN[value-1];_on=_ms.length===1&&_ms[0]===value;}
+  else if(kind==='periodo'){var _ys2=[],_ms2=[];document.querySelectorAll('.yr-chk:checked').forEach(function(c){_ys2.push(+c.value);});document.querySelectorAll('.ms-chk:checked').forEach(function(c){_ms2.push(+c.value);});_lbl=MN[value.mes-1]+' '+value.ano;_on=_ys2.length===1&&_ys2[0]===value.ano&&_ms2.length===1&&_ms2[0]===value.mes;}
+  if(_lbl)cgToast(_on?('Filtro: '+_lbl+' (clic otra vez para quitar)'):('Filtro quitado: '+_lbl));
   applyFilters();
 }
 function cgClearXF() {
@@ -1975,10 +2009,10 @@ function loadFromControlGastos(sinceOverride, preserveFilters) {
     document.getElementById('MA').style.display = 'block';
     var h1 = document.querySelector('.header h1');
     if (h1 && CG_RAW_PAYLOAD.walletName) {
-      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName;
+      h1.innerHTML = '&#128202; <span>Dashboard</span> &mdash; ' + CG_RAW_PAYLOAD.walletName + ' <span class="cg-ver" id="cgVerBadge">Dashboard v36</span>';
     }
     var ft = document.getElementById('footerTxt');
-    if (ft) ft.textContent = 'ControlGastos Dashboard · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+    if (ft) ft.textContent = 'ControlGastos Dashboard v36 · Datos en vivo desde ' + since + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
     ensureIncomeTab();
     initF(!!preserveFilters);
     applyFilters();
@@ -2082,7 +2116,7 @@ function refreshDashboardManual() {
         renderIntel();
         rerenderActiveTab();
         var ft = document.getElementById('footerTxt');
-        if (ft) ft.textContent = 'ControlGastos Dashboard · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
+        if (ft) ft.textContent = 'ControlGastos Dashboard v36 · Datos en vivo desde ' + v + ' · Actualizado ' + fmtSyncTime(CG_LAST_TS);
       }
     });
   }
@@ -2236,7 +2270,7 @@ function renderBudgetTracker() {
     },
     number: { font: { color: gaugeCol, size: 28 }, suffix: '%' },
     title: { text: 'Proyección vs ' + modeTitle, font: { color: '#aaa', size: 11 } }
-  }], { paper_bgcolor: 'transparent', font: { color: '#ccc' }, height: 180, margin: { t: 40, b: 0, l: 20, r: 20 } }, { responsive: true, displayModeBar: false });
+  }], { paper_bgcolor: 'transparent', font: { color: '#ccc' }, height: 180, margin: { t: 40, b: 0, l: 20, r: 20 } }, { responsive: true, displayModeBar: false }, { click: function () { cgToast('Indicador de ritmo de presupuesto: no filtra (usa las gráficas de barras/categorías)'); } });
 
   var rem = totalBudget - totalActual;
   var dailyAllow = daysLeft > 0 ? Math.max(0, rem) / daysLeft : 0;
@@ -2698,6 +2732,29 @@ rerenderActiveTab = function () {
 
 ensureAnualTab();
 
+</script>
+<script>
+/* v36 anti-caché: si el SW se actualiza con el dashboard abierto, avisar y
+   recargar una sola vez (sin borrar datos; payload/filtros viven en
+   localStorage). Evita quedarse en una versión vieja sin darse cuenta. */
+(function(){
+  if(typeof navigator==='undefined'||!('serviceWorker' in navigator))return;
+  var hadController=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('./sw.js').then(function(reg){
+    reg.update();
+    setInterval(function(){reg.update();},5*60*1000);
+    document.addEventListener('visibilitychange',function(){if(!document.hidden)reg.update();});
+  }).catch(function(){});
+  navigator.serviceWorker.addEventListener('controllerchange',function(){
+    if(!hadController)return; /* primera instalación: no recargar */
+    try{
+      if(sessionStorage.getItem('cg_sw_reloaded_v36'))return;
+      sessionStorage.setItem('cg_sw_reloaded_v36','1');
+    }catch(e){}
+    if(typeof cgToast==='function')cgToast('Nueva versión del dashboard: recargando…');
+    setTimeout(function(){location.reload();},700);
+  });
+})();
 </script>
 </body>
 </html>
